@@ -143,29 +143,29 @@ def prepare_predictions(data: list[dict]) -> dict:
 
 
 def prepare_dialogs(data: list[dict]) -> dict:
-    """
-    Создаёт словарь исходных диалогов по filename.
-
-    Поддерживает:
-    1. Сообщения в виде словарей с author и text.
-    2. Сообщения в виде обычных строк.
-    """
-
     prepared = {}
 
     for item in data:
-
         filename = item.get("filename")
 
         if not isinstance(filename, str) or not filename.strip():
             continue
 
-        dialog_data = item.get("data")
+        item_data = item.get("data")
 
-        if not isinstance(dialog_data, dict):
+        if not isinstance(item_data, dict):
             continue
 
-        messages = dialog_data.get("messages", [])
+        messages = item_data.get("messages", [])
+
+        # В некоторых записях messages хранится как JSON-строка
+        if isinstance(messages, str):
+            try:
+                messages = json.loads(messages)
+            except json.JSONDecodeError as e:
+                raise ValueError(
+                    f"Не удалось разобрать messages в {filename}: {e}"
+                )
 
         if not isinstance(messages, list):
             raise ValueError(
@@ -175,30 +175,17 @@ def prepare_dialogs(data: list[dict]) -> dict:
 
         prepared_messages = []
 
-        for index, message in enumerate(messages):
-
-            # Стандартный формат: словарь author + text.
-            if isinstance(message, dict):
-
-                prepared_messages.append({
-                    "role": message.get("author", "unknown"),
-                    "message": message.get("text", ""),
-                })
-
-            # Альтернативный формат: обычная строка.
-            elif isinstance(message, str):
-
-                prepared_messages.append({
-                    "role": "unknown",
-                    "message": message,
-                })
-
-            else:
+        for message in messages:
+            if not isinstance(message, dict):
                 raise ValueError(
-                    f"Неизвестный формат сообщения №{index} "
-                    f"в файле {filename}: "
-                    f"{type(message).__name__}"
+                    f"Сообщение в {filename} должно быть объектом. "
+                    f"Получен тип: {type(message).__name__}"
                 )
+
+            prepared_messages.append({
+                "role": message.get("author"),
+                "message": message.get("text", "")
+            })
 
         prepared[filename] = prepared_messages
 
