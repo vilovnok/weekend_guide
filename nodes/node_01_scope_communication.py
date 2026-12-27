@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import local
 
 import json
 from pathlib import Path
@@ -389,55 +391,100 @@ def run_node_01(
     model: str = "GigaChat-4-708B-A41B",
     temperature: float = 0.1,
     top_p: float = 1.0,
+    max_workers: int = 5,
 ) -> list[dict]:
     """
-    Запускает Node 01 на всём датасете.
+    Запускает Node 01 на всём датасете в несколько потоков.
 
     1. Загружает диалоги.
-    2. Создаёт клиента модели.
-    3. Последовательно оценивает каждый диалог.
-    4. Сохраняет результаты.
+    2. Создаёт отдельный GigaChatClient для каждого потока.
+    3. Параллельно оценивает диалоги.
+    4. Повторяет запросы при ошибках до MAX_RETRIES раз.
+    5. Сохраняет результаты в исходном порядке диалогов.
     """
+
+    if max_workers < 1:
+        raise ValueError("max_workers должен быть не меньше 1.")
 
     input_path = Path(input_path)
     output_path = Path(output_path)
 
     system_prompt = load_system_prompt()
-
     dialogs = load_dialogs(input_path)
 
     print("=" * 60)
     print(f"NODE: {NODE_NAME}")
     print(f"INPUT: {input_path}")
     print(f"TOTAL DIALOGS: {len(dialogs)}")
+    print(f"MAX WORKERS: {max_workers}")
     print("=" * 60)
 
-    client = GigaChatClient(
-        provider=provider,
-        model=model,
-        temperature=temperature,
-        top_p=top_p,
-    )
+    # Отдельное хранилище клиента для каждого потока.
+    thread_local = local()
 
-    results = []
-
-    for index, item in enumerate(dialogs, start=1):
+    def process_dialog(index: int, item: dict):
+        """
+        Обрабатывает один диалог внутри отдельного потока.
+        """
 
         filename = item.get("filename", "unknown")
 
-        print(
-            f"\n[{index}/{len(dialogs)}] "
-            f"Обработка: {filename}"
-        )
-
         try:
+            # Получаем клиент текущего потока.
+            # Если клиент ещё не создан — создаём его.
+            if not hasattr(thread_local, "client"):
+                thread_local.client = GigaChatClient(
+                    provider=provider,
+                    model=model,
+                    temperature=temperature,
+                    top_p=top_p,
+                )
+
+            client = thread_local.client
+
             result = evaluate_dialog(
                 item=item,
                 client=client,
                 system_prompt=system_prompt,
             )
 
-            results.append(result)
+            return index, result, None
+
+        except Exception as error:
+            return index, None, error
+
+    # Список фиксированной длины позволяет сохранить
+    # исходный порядок диалогов при параллельной обработке.
+    results_by_index = [None] * len(dialogs)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+
+        futures = {
+            executor.submit(process_dialog, index, item): index
+            for index, item in enumerate(dialogs)
+        }
+
+        for completed_count, future in enumerate(
+            as_completed(futures),
+            start=1,
+        ):
+            index, result, error = future.result()
+
+            filename = dialogs[index].get("filename", "unknown")
+
+            print(
+                f"\n[{completed_count}/{len(dialogs)}] "
+                f"Завершена обработка: {filename}"
+            )
+
+            if error is not None:
+                print(
+                    f"ОШИБКА при обработке {filename}: "
+                    f"{type(error).__name__}: {error}"
+                )
+                continue
+
+            results_by_index[index] = result
 
             print("Результат:")
             for criterion in result["criteria"]:
@@ -446,25 +493,27 @@ def run_node_01(
                     f"{criterion['answer']}"
                 )
 
-        except Exception as error:
-            print(
-                f"ОШИБКА при обработке {filename}: {error}"
-            )
-
-            # Не добавляем некорректный результат
-            # в итоговый JSON.
-            continue
+    # Убираем неуспешные результаты,
+    # сохраняя исходный порядок диалогов.
+    results = [
+        result
+        for result in results_by_index
+        if result is not None
+    ]
 
     save_results(
         results=results,
         output_path=output_path,
     )
 
+    errors_count = len(dialogs) - len(results)
+
     print("\n" + "=" * 60)
     print("ОБРАБОТКА ЗАВЕРШЕНА")
     print(f"Всего диалогов: {len(dialogs)}")
     print(f"Успешно обработано: {len(results)}")
-    print(f"Ошибок: {len(dialogs) - len(results)}")
+    print(f"Ошибок: {errors_count}")
+    print(f"Количество потоков: {max_workers}")
     print(f"Результат сохранён: {output_path}")
     print("=" * 60)
 
