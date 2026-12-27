@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from llm import GigaChatClient
+from nodes.llm import GigaChatClient
 
 
 # ============================================================
