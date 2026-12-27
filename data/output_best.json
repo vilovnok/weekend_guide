@@ -342,23 +342,6 @@
         }
     },
     {
-        "file_name":"output_117.json",
-        "consistency":0.5,
-        "quality":0.9822222,
-        "result":{
-            "comment":"",
-            "query_ids":[
-
-            ],
-            "session_id":"46aaa8a9-db2d-34f4-a919-354d47977c37",
-            "Language_tone":1,
-            "Factual_accuracy":1,
-            "User_constraints":1,
-            "Off-topic_refusal":1,
-            "Dialogue_consistency":1
-        }
-    },
-    {
         "file_name":"output_118.json",
         "consistency":1.0,
         "quality":0.9822222,
