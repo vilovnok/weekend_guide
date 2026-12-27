@@ -1,4 +1,4 @@
-from utils import BASE_PROMPT
+from prompt.utils import BASE_PROMPT
 
 SYSTEM_PROMPT = BASE_PROMPT + """ 
 ## 3. Правила расставления оценок
