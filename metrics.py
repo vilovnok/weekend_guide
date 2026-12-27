@@ -1,7 +1,6 @@
 
 import json
 from pathlib import Path
-from collections import Counter
 
 
 # ============================================================
@@ -10,41 +9,29 @@ from collections import Counter
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 
-PREDICTIONS_PATH = (
-    PROJECT_ROOT
-    / "results"
-    / "node_01"
-    / "node_01_results.json"
-)
+RESULTS_DIR = PROJECT_ROOT / "results"
 
-GOLDEN_PATH = (
-    PROJECT_ROOT
-    / "data"
-    / "output_best.json"
-)
-
-METRICS_PATH = (
-    PROJECT_ROOT
-    / "results"
-    / "node_01"
-    / "metrics_node_01.json"
-)
-
-
-# ============================================================
-# CRITERIA MAPPING
-# ============================================================
-
-CRITERIA_MAPPING = {
-    "Отказ по чужой теме": "Off-topic_refusal",
-    "Язык и тон": "Language_tone",
+NODE_CONFIG = {
+    "node_01": {
+        "path": RESULTS_DIR / "node_01" / "node_01_results.json",
+        "criteria": {
+            "Отказ по чужой теме": "Off-topic_refusal",
+            "Язык и тон": "Language_tone",
+        },
+    },
+    "node_03": {
+        "path": RESULTS_DIR / "node_03" / "node_03_results.json",
+        "criteria": {
+            "Учёт ограничений пользователя": "User_constraints",
+            "Непротиворечивость в диалоге": "Dialogue_consistency",
+        },
+    },
 }
 
-INPUT_PATH = (
-    PROJECT_ROOT
-    / "data"
-    / "input.json"
-)
+GOLDEN_PATH = PROJECT_ROOT / "data" / "output_best.json"
+INPUT_PATH = PROJECT_ROOT / "data" / "input.json"
+
+METRICS_PATH = RESULTS_DIR / "metrics.json"
 
 
 # ============================================================
@@ -65,26 +52,196 @@ def load_json(path: Path):
 # DATA PREPARATION
 # ============================================================
 
-def normalize_criterion_name(name: str) -> str:
-    """
-    Нормализует название критерия.
+def normalize_name(name: str) -> str:
+    """Нормализует название критерия."""
 
-    Убирает лишние пробелы и кавычки,
-    чтобы учитывать возможные опечатки в названии.
-    """
+    if not isinstance(name, str):
+        return ""
 
     return name.strip().rstrip("»\"'").strip()
 
 
-def prepare_predictions(data: list[dict]) -> dict:
+def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
     """
-    Преобразует результаты модели в словарь:
+    Преобразует результаты одной ноды в словарь:
 
     {
         "output_10.json": {
-            "Отказ по чужой теме": 1,
-            "Язык и тон": 1
+            "Off-topic_refusal": 1,
+            "Language_tone": 1
         }
+    }
+
+    Возвращает:
+    - predictions;
+    - errors.
+    """
+
+    criterion_mapping = NODE_CONFIG[node_name]["criteria"]
+
+    # Поддерживаем как русские, так и технические названия.
+    aliases = {}
+
+    for russian_name, technical_name in criterion_mapping.items():
+        aliases[russian_name] = technical_name
+        aliases[technical_name] = technical_name
+
+    prepared = {}
+    errors = []
+
+    for item in data:
+
+        if not isinstance(item, dict):
+            raise ValueError(
+                f"Некорректная запись в результатах {node_name}"
+            )
+
+        filename = item.get("filename")
+
+        if not isinstance(filename, str) or not filename.strip():
+            raise ValueError(
+                f"В результатах {node_name} отсутствует корректный filename"
+            )
+
+        # Ошибки обработки LLM не считаем предсказаниями.
+        if "error" in item:
+            errors.append({
+                "node": node_name,
+                "filename": filename,
+                "error": item["error"],
+            })
+            continue
+
+        criteria = item.get("criteria")
+
+        if not isinstance(criteria, list):
+            raise ValueError(
+                f"Некорректное поле criteria: {filename}, {node_name}"
+            )
+
+        if filename in prepared:
+            raise ValueError(
+                f"Повторяющийся filename в {node_name}: {filename}"
+            )
+
+        criterion_values = {}
+
+        for criterion in criteria:
+
+            if not isinstance(criterion, dict):
+                raise ValueError(
+                    f"Некорректный элемент criteria: {filename}"
+                )
+
+            name = normalize_name(criterion.get("name", ""))
+
+            # Игнорируем критерии, не относящиеся к текущей ноде.
+            if name not in aliases:
+                continue
+
+            technical_name = aliases[name]
+            answer = criterion.get("answer")
+
+            if type(answer) is not int or answer not in (0, 1):
+                raise ValueError(
+                    f"Некорректная оценка {answer} "
+                    f"для критерия {technical_name}, файл {filename}"
+                )
+
+            if technical_name in criterion_values:
+                raise ValueError(
+                    f"Повторяется критерий {technical_name} "
+                    f"в файле {filename}"
+                )
+
+            criterion_values[technical_name] = answer
+
+        prepared[filename] = criterion_values
+
+    return prepared, errors
+
+
+def prepare_all_predictions() -> tuple:
+    """
+    Загружает результаты только тех нод,
+    файлы которых существуют.
+
+    Возвращает:
+    - общий словарь predictions;
+    - список активных нод;
+    - список ошибок обработки.
+    """
+
+    predictions = {}
+    active_nodes = []
+    errors = []
+
+    for node_name, config in NODE_CONFIG.items():
+
+        path = config["path"]
+
+        if not path.exists():
+            print(f"[SKIP] {node_name}: файл не найден")
+            continue
+
+        print(f"[LOAD] {node_name}: {path}")
+
+        node_data = load_json(path)
+
+        if not isinstance(node_data, list):
+            raise ValueError(
+                f"Файл результатов {node_name} должен содержать массив"
+            )
+
+        node_predictions, node_errors = prepare_predictions(
+            node_name=node_name,
+            data=node_data,
+        )
+
+        active_nodes.append(node_name)
+        errors.extend(node_errors)
+
+        # Объединяем результаты разных нод по filename.
+        for filename, criteria in node_predictions.items():
+
+            if filename not in predictions:
+                predictions[filename] = {}
+
+            for criterion, answer in criteria.items():
+
+                if criterion in predictions[filename]:
+                    raise ValueError(
+                        f"Критерий {criterion} уже присутствует "
+                        f"для файла {filename}"
+                    )
+
+                predictions[filename][criterion] = answer
+
+        print(
+            f"[OK] {node_name}: "
+            f"успешных записей {len(node_predictions)}, "
+            f"ошибок {len(node_errors)}"
+        )
+
+    if not active_nodes:
+        raise FileNotFoundError(
+            "Не найдено ни одного файла с результатами нод."
+        )
+
+    return predictions, active_nodes, errors
+
+
+def prepare_dialogs(data: list[dict]) -> dict:
+    """
+    Преобразует исходные диалоги в словарь:
+
+    {
+        "output_10.json": [
+            {
+                "role": "user",
+                "message": "..."
+            }
+        ]
     }
     """
 
@@ -95,61 +252,12 @@ def prepare_predictions(data: list[dict]) -> dict:
         filename = item.get("filename")
 
         if not isinstance(filename, str) or not filename.strip():
-            raise ValueError(
-                "В результатах модели отсутствует корректный filename."
-            )
+            continue
 
         if filename in prepared:
             raise ValueError(
-                f"Повторяющийся filename в результатах модели: {filename}"
+                f"Повторяющийся filename в input: {filename}"
             )
-
-        criteria = item.get("criteria")
-
-        if not isinstance(criteria, list):
-            raise ValueError(
-                f"Некорректное поле criteria: {filename}"
-            )
-
-        criterion_values = {}
-
-        for criterion in criteria:
-
-            name = normalize_criterion_name(
-                criterion.get("name", "")
-            )
-
-            answer = criterion.get("answer")
-
-            if name not in CRITERIA_MAPPING:
-                continue
-
-            if type(answer) is not int or answer not in (0, 1):
-                raise ValueError(
-                    f"Некорректная оценка {answer} "
-                    f"для критерия {name}, файл {filename}"
-                )
-
-            if name in criterion_values:
-                raise ValueError(
-                    f"Повторяется критерий {name} в файле {filename}"
-                )
-
-            criterion_values[name] = answer
-
-        prepared[filename] = criterion_values
-
-    return prepared
-
-
-def prepare_dialogs(data: list[dict]) -> dict:
-    prepared = {}
-
-    for item in data:
-        filename = item.get("filename")
-
-        if not isinstance(filename, str) or not filename.strip():
-            continue
 
         item_data = item.get("data")
 
@@ -158,33 +266,32 @@ def prepare_dialogs(data: list[dict]) -> dict:
 
         messages = item_data.get("messages", [])
 
-        # В некоторых записях messages хранится как JSON-строка
+        # В некоторых записях messages хранится как JSON-строка.
         if isinstance(messages, str):
             try:
                 messages = json.loads(messages)
-            except json.JSONDecodeError as e:
+            except json.JSONDecodeError as error:
                 raise ValueError(
-                    f"Не удалось разобрать messages в {filename}: {e}"
+                    f"Не удалось разобрать messages в {filename}: {error}"
                 )
 
         if not isinstance(messages, list):
             raise ValueError(
-                f"Поле messages должно быть списком: {filename}. "
-                f"Получен тип: {type(messages).__name__}"
+                f"Поле messages должно быть списком: {filename}"
             )
 
         prepared_messages = []
 
         for message in messages:
+
             if not isinstance(message, dict):
                 raise ValueError(
-                    f"Сообщение в {filename} должно быть объектом. "
-                    f"Получен тип: {type(message).__name__}"
+                    f"Сообщение в {filename} должно быть объектом"
                 )
 
             prepared_messages.append({
                 "role": message.get("author"),
-                "message": message.get("text", "")
+                "message": message.get("text", ""),
             })
 
         prepared[filename] = prepared_messages
@@ -192,16 +299,20 @@ def prepare_dialogs(data: list[dict]) -> dict:
     return prepared
 
 
-def prepare_golden(data: list[dict]) -> dict:
+def prepare_golden(data: list[dict], active_criteria: list[str]) -> dict:
     """
     Преобразует golden в словарь:
 
     {
         "output_10.json": {
-            "Отказ по чужой теме": 1,
-            "Язык и тон": 1
+            "Off-topic_refusal": 1,
+            "Language_tone": 1,
+            "User_constraints": 1,
+            "Dialogue_consistency": 0
         }
     }
+
+    Загружает только критерии активных нод.
     """
 
     prepared = {}
@@ -229,17 +340,17 @@ def prepare_golden(data: list[dict]) -> dict:
 
         criterion_values = {}
 
-        for model_name, golden_name in CRITERIA_MAPPING.items():
+        for criterion in active_criteria:
 
-            answer = result.get(golden_name)
+            answer = result.get(criterion)
 
             if type(answer) not in (int, float) or answer not in (0, 1):
                 raise ValueError(
                     f"Некорректная golden-оценка {answer} "
-                    f"для критерия {golden_name}, файл {filename}"
+                    f"для критерия {criterion}, файл {filename}"
                 )
 
-            criterion_values[model_name] = int(answer)
+            criterion_values[criterion] = int(answer)
 
         prepared[filename] = criterion_values
 
@@ -259,6 +370,11 @@ def calculate_metrics(
 
     Положительный класс: 1.
     """
+
+    if len(y_true) != len(y_pred):
+        raise ValueError(
+            "Количество golden и prediction не совпадает"
+        )
 
     tp = sum(
         1 for true, pred in zip(y_true, y_pred)
@@ -314,6 +430,9 @@ def evaluate(
     predictions: dict,
     golden: dict,
     dialogs_by_filename: dict,
+    active_criteria: list[str],
+    active_nodes: list[str],
+    processing_errors: list[dict],
 ) -> dict:
     """
     Сопоставляет результаты модели с golden,
@@ -323,17 +442,10 @@ def evaluate(
     prediction_files = set(predictions)
     golden_files = set(golden)
 
-    common_files = sorted(
-        prediction_files & golden_files
-    )
+    common_files = sorted(prediction_files & golden_files)
 
-    only_predictions = sorted(
-        prediction_files - golden_files
-    )
-
-    only_golden = sorted(
-        golden_files - prediction_files
-    )
+    only_predictions = sorted(prediction_files - golden_files)
+    only_golden = sorted(golden_files - prediction_files)
 
     if not common_files:
         raise ValueError(
@@ -346,23 +458,29 @@ def evaluate(
     all_y_pred = []
 
     # Ошибочные примеры по всем критериям.
-    compaired = []
+    compared = []
 
-    for criterion in CRITERIA_MAPPING:
+    # Отсутствующие оценки по каждому критерию.
+    missing_by_criterion = {}
+
+    for criterion in active_criteria:
 
         y_true = []
         y_pred = []
 
         missing_predictions = []
 
-        for filename in common_files:
-
-            if criterion not in predictions[filename]:
-                missing_predictions.append(filename)
-                continue
+        for filename in sorted(golden_files):
 
             golden_answer = golden[filename][criterion]
-            prediction_answer = predictions[filename][criterion]
+
+            prediction_answer = predictions.get(
+                filename, {}
+            ).get(criterion)
+
+            if prediction_answer is None:
+                missing_predictions.append(filename)
+                continue
 
             y_true.append(golden_answer)
             y_pred.append(prediction_answer)
@@ -370,12 +488,11 @@ def evaluate(
             # Сохраняем только ошибочные предсказания.
             if golden_answer != prediction_answer:
 
-                if golden_answer == 0 and prediction_answer == 1:
-                    error_type = "FP"
-                else:
-                    error_type = "FN"
+                error_type = (
+                    "FP" if golden_answer == 0 else "FN"
+                )
 
-                compaired.append({
+                compared.append({
                     "filename": filename,
                     "criterion": criterion,
                     "error_type": error_type,
@@ -398,6 +515,8 @@ def evaluate(
 
         metrics[criterion] = criterion_metrics
 
+        missing_by_criterion[criterion] = missing_predictions
+
         all_y_true.extend(y_true)
         all_y_pred.extend(y_pred)
 
@@ -408,12 +527,15 @@ def evaluate(
 
     return {
         "summary": {
+            "active_nodes": active_nodes,
+            "active_criteria": active_criteria,
             "predictions_count": len(predictions),
             "golden_count": len(golden),
             "matched_files": len(common_files),
             "only_predictions_count": len(only_predictions),
             "only_golden_count": len(only_golden),
-            "compaired_count": len(compaired),
+            "compared_count": len(compared),
+            "processing_errors_count": len(processing_errors),
         },
         "criteria": metrics,
         "overall": overall_metrics,
@@ -421,7 +543,9 @@ def evaluate(
             "matched": common_files,
             "only_predictions": only_predictions,
             "only_golden": only_golden,
-            "compaired": compaired,
+            "missing_predictions": missing_by_criterion,
+            "compared": compared,
+            "processing_errors": processing_errors,
         },
     }
 
@@ -434,27 +558,25 @@ def print_report(metrics: dict) -> None:
     """Выводит метрики в консоль."""
 
     print("\n" + "=" * 70)
-    print("NODE 01 — METRICS")
+    print("QUALITY METRICS")
     print("=" * 70)
 
     summary = metrics["summary"]
 
+    print(f"Активные ноды: {', '.join(summary['active_nodes'])}")
+    print(f"Рассчитываемые критерии: {', '.join(summary['active_criteria'])}")
     print(f"Результатов модели: {summary['predictions_count']}")
     print(f"Golden: {summary['golden_count']}")
     print(f"Совпадающих файлов: {summary['matched_files']}")
-    print(
-        f"Только в predictions: "
-        f"{summary['only_predictions_count']}"
-    )
-    print(
-        f"Только в golden: "
-        f"{summary['only_golden_count']}"
-    )
+    print(f"Только в predictions: {summary['only_predictions_count']}")
+    print(f"Только в golden: {summary['only_golden_count']}")
+    print(f"Ошибочных предсказаний: {summary['compared_count']}")
+    print(f"Ошибок обработки нод: {summary['processing_errors_count']}")
 
     for criterion, values in metrics["criteria"].items():
 
         print("\n" + "-" * 70)
-        print(f"КРИТЕРИЙ: {criterion}")
+        print(f"CRITERION: {criterion}")
         print("-" * 70)
 
         print(f"Total:     {values['total']}")
@@ -467,11 +589,10 @@ def print_report(metrics: dict) -> None:
         print(f"F1:        {values['f1']}")
         print(f"Accuracy:  {values['accuracy']}")
 
-        if values["missing_predictions"]:
-            print(
-                "Отсутствуют оценки модели: "
-                f"{len(values['missing_predictions'])}"
-            )
+        print(
+            "Отсутствуют оценки модели: "
+            f"{len(values['missing_predictions'])}"
+        )
 
     print("\n" + "=" * 70)
     print("OVERALL")
@@ -510,36 +631,83 @@ def save_metrics(metrics: dict, output_path: Path) -> None:
 
 def main():
 
-    print("Загрузка результатов модели...")
-    predictions_data = load_json(PREDICTIONS_PATH)
+    print("=" * 70)
+    print("ЗАПУСК ПОДСЧЁТА МЕТРИК")
+    print("=" * 70)
 
-    print("Загрузка golden...")
+    # --------------------------------------------------------
+    # Load predictions from available nodes
+    # --------------------------------------------------------
+
+    print("\nЗагрузка результатов нод...")
+
+    predictions, active_nodes, processing_errors = (
+        prepare_all_predictions()
+    )
+
+    # --------------------------------------------------------
+    # Determine active criteria
+    # --------------------------------------------------------
+
+    active_criteria = []
+
+    for node_name in active_nodes:
+        active_criteria.extend(
+            NODE_CONFIG[node_name]["criteria"].values()
+        )
+
+    print(f"\nАктивные ноды: {active_nodes}")
+    print(f"Критерии для расчёта: {active_criteria}")
+
+    # --------------------------------------------------------
+    # Load golden
+    # --------------------------------------------------------
+
+    print("\nЗагрузка golden...")
+
     golden_data = load_json(GOLDEN_PATH)
 
-    print("Загрузка исходных диалогов...")
-    dialogs_data = load_json(INPUT_PATH)
-
-    predictions = prepare_predictions(
-        predictions_data
-    )
-
     golden = prepare_golden(
-        golden_data
+        data=golden_data,
+        active_criteria=active_criteria,
     )
+
+    # --------------------------------------------------------
+    # Load original dialogs
+    # --------------------------------------------------------
+
+    print("\nЗагрузка исходных диалогов...")
+
+    dialogs_data = load_json(INPUT_PATH)
 
     dialogs_by_filename = prepare_dialogs(
         dialogs_data
     )
 
-    print("Расчёт метрик...")
+    # --------------------------------------------------------
+    # Evaluation
+    # --------------------------------------------------------
+
+    print("\nРасчёт метрик...")
 
     metrics = evaluate(
         predictions=predictions,
         golden=golden,
         dialogs_by_filename=dialogs_by_filename,
+        active_criteria=active_criteria,
+        active_nodes=active_nodes,
+        processing_errors=processing_errors,
     )
 
+    # --------------------------------------------------------
+    # Report
+    # --------------------------------------------------------
+
     print_report(metrics)
+
+    # --------------------------------------------------------
+    # Save
+    # --------------------------------------------------------
 
     save_metrics(
         metrics=metrics,

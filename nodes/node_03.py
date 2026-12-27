@@ -13,27 +13,24 @@ from prompt.node_03_prompt import SYSTEM_PROMPT
 
 
 # ============================================================
-# CONFIGURATION
+# DEFAULT CONFIGURATION
 # ============================================================
 
-INPUT_PATH = Path("./data/input.json")
+DEFAULT_INPUT_PATH = "./data/input.json"
+DEFAULT_RESULTS_DIR = "./results/node_03"
 
-RESULTS_DIR = Path("./results/node_03")
-OUTPUT_PATH = RESULTS_DIR / "node_03_results.json"
-ERRORS_PATH = RESULTS_DIR / "node_03_errors.json"
+DEFAULT_PROVIDER = "direct"
+DEFAULT_MODEL = "GigaChat-4-708B-A41B"
 
-PROVIDER = "direct"
-MODEL = "GigaChat-4-708B-A41B"
+DEFAULT_TEMPERATURE = 0.1
+DEFAULT_TOP_P = 1.0
 
-TEMPERATURE = 0.1
-TOP_P = 1.0
+DEFAULT_MAX_WORKERS = 10
 
-MAX_WORKERS = 10
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_RETRY_DELAY = 2
 
-MAX_RETRIES = 3
-RETRY_DELAY = 2
-
-CHECKPOINT_EVERY = 10
+DEFAULT_CHECKPOINT_EVERY = 10
 
 
 # Русские названия используются моделью.
@@ -66,18 +63,26 @@ logger = logging.getLogger(__name__)
 thread_local = threading.local()
 
 
-def get_client():
+def get_client(provider, model, temperature, top_p):
     """
-    Создаёт отдельный GigaChatClient для каждого потока.
+    Создаёт отдельный GigaChatClient для каждого потока
+    с учётом переданной конфигурации.
     """
 
-    if not hasattr(thread_local, "client"):
+    config = (provider, model, temperature, top_p)
+
+    if (
+        not hasattr(thread_local, "client")
+        or getattr(thread_local, "client_config", None) != config
+    ):
         thread_local.client = GigaChatClient(
-            provider=PROVIDER,
-            model=MODEL,
-            temperature=TEMPERATURE,
-            top_p=TOP_P,
+            provider=provider,
+            model=model,
+            temperature=temperature,
+            top_p=top_p,
         )
+
+        thread_local.client_config = config
 
     return thread_local.client
 
@@ -163,10 +168,11 @@ def extract_json(text: str):
 
 def validate_result(result):
     """
-    Проверяет структуру ответа модели и значения критериев.
+    Проверяет структуру ответа модели.
 
-    Преобразует русские названия критериев
-    в технические идентификаторы.
+    Модель должна возвращать русские названия критериев.
+    Перед сохранением русские названия преобразуются
+    в технические идентификаторы согласно CRITERIA_MAPPING.
     """
 
     if not isinstance(result, dict):
@@ -188,13 +194,19 @@ def validate_result(result):
         answer = criterion.get("answer")
         reason = criterion.get("reason")
 
+        # Проверяем русское название критерия.
         if name not in CRITERIA_MAPPING:
-            raise ValueError(f"Неизвестный критерий: {name}")
+            raise ValueError(
+                f"Неизвестный критерий: {name}. "
+                f"Ожидаются: {list(CRITERIA_MAPPING.keys())}"
+            )
 
         if name in criteria_by_name:
-            raise ValueError(f"Критерий продублирован: {name}")
+            raise ValueError(
+                f"Критерий продублирован: {name}"
+            )
 
-        # bool является подклассом int, поэтому используем type().
+        # Проверяем бинарную оценку.
         if type(answer) is not int or answer not in (0, 1):
             raise ValueError(
                 f"Некорректная оценка для критерия '{name}': {answer}"
@@ -205,29 +217,38 @@ def validate_result(result):
                 f"Поле reason должно быть строкой для критерия '{name}'"
             )
 
-        # Преобразование русского названия в техническое.
-        technical_name = CRITERIA_MAPPING[name]
-
         criteria_by_name[name] = {
-            "name": technical_name,
             "answer": answer,
             "reason": reason,
         }
 
     # Проверяем наличие всех ожидаемых критериев.
-    missing = set(CRITERIA_MAPPING) - set(criteria_by_name)
+    expected_criteria = set(CRITERIA_MAPPING.keys())
+    received_criteria = set(criteria_by_name.keys())
+
+    missing = expected_criteria - received_criteria
 
     if missing:
         raise ValueError(
             f"В ответе отсутствуют критерии: {sorted(missing)}"
         )
 
-    # Сохраняем критерии в фиксированном порядке.
+    # Преобразуем русские названия в технические.
+    # Порядок определяется CRITERIA_MAPPING.
+    normalized_criteria = []
+
+    for russian_name, technical_name in CRITERIA_MAPPING.items():
+
+        criterion = criteria_by_name[russian_name]
+
+        normalized_criteria.append({
+            "name": technical_name,
+            "answer": criterion["answer"],
+            "reason": criterion["reason"],
+        })
+
     return {
-        "criteria": [
-            criteria_by_name[name]
-            for name in CRITERIA_MAPPING
-        ]
+        "criteria": normalized_criteria
     }
 
 
@@ -258,7 +279,15 @@ def prepare_user_prompt(messages):
 # SINGLE RECORD PROCESSING
 # ============================================================
 
-def process_record(item):
+def process_record(
+    item,
+    provider,
+    model,
+    temperature,
+    top_p,
+    max_retries,
+    retry_delay,
+):
     """
     Обрабатывает один диалог.
 
@@ -283,11 +312,16 @@ def process_record(item):
 
         user_prompt = prepare_user_prompt(messages)
 
-        client = get_client()
+        client = get_client(
+            provider=provider,
+            model=model,
+            temperature=temperature,
+            top_p=top_p,
+        )
 
         last_error = None
 
-        for attempt in range(1, MAX_RETRIES + 1):
+        for attempt in range(1, max_retries + 1):
 
             try:
                 response = client.invoke(
@@ -312,15 +346,15 @@ def process_record(item):
                     "[%s] Попытка %s/%s завершилась ошибкой: %s",
                     filename,
                     attempt,
-                    MAX_RETRIES,
+                    max_retries,
                     error,
                 )
 
-                if attempt < MAX_RETRIES:
-                    time.sleep(RETRY_DELAY * attempt)
+                if attempt < max_retries:
+                    time.sleep(retry_delay * attempt)
 
         raise RuntimeError(
-            f"Не удалось обработать запись после {MAX_RETRIES} попыток: "
+            f"Не удалось обработать запись после {max_retries} попыток: "
             f"{last_error}"
         )
 
@@ -339,19 +373,89 @@ def process_record(item):
 
 
 # ============================================================
-# MAIN
+# NODE 03 RUNNER
 # ============================================================
 
-def main():
+def run_node_03(
+    input_path=DEFAULT_INPUT_PATH,
+    output_path=None,
+    errors_path=None,
 
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    provider=DEFAULT_PROVIDER,
+    model=DEFAULT_MODEL,
 
-    if not INPUT_PATH.exists():
+    temperature=DEFAULT_TEMPERATURE,
+    top_p=DEFAULT_TOP_P,
+
+    max_workers=DEFAULT_MAX_WORKERS,
+
+    max_retries=DEFAULT_MAX_RETRIES,
+    retry_delay=DEFAULT_RETRY_DELAY,
+
+    checkpoint_every=DEFAULT_CHECKPOINT_EVERY,
+):
+    """
+    Запускает Node 03.
+
+    Все параметры конфигурации можно передать извне,
+    например из main.py.
+
+    Поддерживает:
+    - многопоточную обработку;
+    - повторные попытки;
+    - промежуточное сохранение;
+    - продолжение ранее начатой обработки (resume).
+    """
+
+    # --------------------------------------------------------
+    # Paths
+    # --------------------------------------------------------
+
+    input_path = Path(input_path)
+
+    if output_path is None:
+        output_path = (
+            Path(DEFAULT_RESULTS_DIR) / "node_03_results.json"
+        )
+    else:
+        output_path = Path(output_path)
+
+    if errors_path is None:
+        errors_path = (
+            output_path.parent / "node_03_errors.json"
+        )
+    else:
+        errors_path = Path(errors_path)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    errors_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # --------------------------------------------------------
+    # Configuration validation
+    # --------------------------------------------------------
+
+    if max_workers < 1:
+        raise ValueError("max_workers должен быть не меньше 1")
+
+    if max_retries < 1:
+        raise ValueError("max_retries должен быть не меньше 1")
+
+    if retry_delay < 0:
+        raise ValueError("retry_delay не может быть отрицательным")
+
+    if checkpoint_every < 1:
+        raise ValueError("checkpoint_every должен быть не меньше 1")
+
+    # --------------------------------------------------------
+    # Load input
+    # --------------------------------------------------------
+
+    if not input_path.exists():
         raise FileNotFoundError(
-            f"Не найден входной файл: {INPUT_PATH}"
+            f"Не найден входной файл: {input_path}"
         )
 
-    input_data = load_json(INPUT_PATH)
+    input_data = load_json(input_path)
 
     if not isinstance(input_data, list):
         raise ValueError(
@@ -360,7 +464,10 @@ def main():
 
     total = len(input_data)
 
-    # Проверяем уникальность filename.
+    # --------------------------------------------------------
+    # Validate filenames
+    # --------------------------------------------------------
+
     filenames = [
         item.get("filename")
         for item in input_data
@@ -382,10 +489,25 @@ def main():
             "Во входном файле обнаружены повторяющиеся filename"
         )
 
+    # --------------------------------------------------------
+    # Configuration log
+    # --------------------------------------------------------
+
+    logger.info("=" * 60)
+    logger.info("Запуск Node 03")
     logger.info("Загружено записей: %s", total)
-    logger.info("Количество потоков: %s", MAX_WORKERS)
-    logger.info("Провайдер: %s", PROVIDER)
-    logger.info("Модель: %s", MODEL)
+    logger.info("Количество потоков: %s", max_workers)
+    logger.info("Провайдер: %s", provider)
+    logger.info("Модель: %s", model)
+    logger.info("Temperature: %s", temperature)
+    logger.info("Top P: %s", top_p)
+    logger.info("Максимум попыток: %s", max_retries)
+    logger.info("Задержка между попытками: %s", retry_delay)
+    logger.info("Checkpoint: %s", checkpoint_every)
+    logger.info("Входной файл: %s", input_path)
+    logger.info("Результаты: %s", output_path)
+    logger.info("Ошибки: %s", errors_path)
+    logger.info("=" * 60)
 
     # --------------------------------------------------------
     # Load previous results for resume
@@ -393,13 +515,13 @@ def main():
 
     results_by_filename = {}
 
-    if OUTPUT_PATH.exists():
+    if output_path.exists():
 
-        previous_results = load_json(OUTPUT_PATH)
+        previous_results = load_json(output_path)
 
         if not isinstance(previous_results, list):
             raise ValueError(
-                f"Файл результатов должен содержать массив: {OUTPUT_PATH}"
+                f"Файл результатов должен содержать массив: {output_path}"
             )
 
         for result in previous_results:
@@ -443,10 +565,19 @@ def main():
     # ThreadPoolExecutor
     # --------------------------------------------------------
 
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
 
         futures = {
-            executor.submit(process_record, item): item
+            executor.submit(
+                process_record,
+                item,
+                provider,
+                model,
+                temperature,
+                top_p,
+                max_retries,
+                retry_delay,
+            ): item
             for item in pending_items
         }
 
@@ -456,8 +587,7 @@ def main():
                 result = future.result()
 
             except Exception as error:
-                # Дополнительная защита на случай неожиданного
-                # исключения вне process_record.
+
                 item = futures[future]
 
                 result = {
@@ -491,7 +621,7 @@ def main():
             # Checkpoint
             # ------------------------------------------------
 
-            if completed % CHECKPOINT_EVERY == 0:
+            if completed % checkpoint_every == 0:
 
                 ordered_results = [
                     results_by_filename[item["filename"]]
@@ -500,12 +630,12 @@ def main():
                 ]
 
                 save_json_atomic(
-                    OUTPUT_PATH,
+                    output_path,
                     ordered_results,
                 )
 
                 save_json_atomic(
-                    ERRORS_PATH,
+                    errors_path,
                     errors,
                 )
 
@@ -524,12 +654,12 @@ def main():
     ]
 
     save_json_atomic(
-        OUTPUT_PATH,
+        output_path,
         ordered_results,
     )
 
     save_json_atomic(
-        ERRORS_PATH,
+        errors_path,
         errors,
     )
 
@@ -538,14 +668,19 @@ def main():
     # --------------------------------------------------------
 
     logger.info("=" * 60)
-    logger.info("Обработка завершена.")
+    logger.info("Обработка Node 03 завершена.")
     logger.info("Всего записей: %s", total)
     logger.info("Успешно обработано: %s", len(results_by_filename))
     logger.info("Ошибок в текущем запуске: %s", len(errors))
-    logger.info("Результаты: %s", OUTPUT_PATH)
-    logger.info("Ошибки: %s", ERRORS_PATH)
+    logger.info("Результаты: %s", output_path)
+    logger.info("Ошибки: %s", errors_path)
     logger.info("=" * 60)
 
 
+# ============================================================
+# STANDALONE EXECUTION
+# ============================================================
+
 if __name__ == "__main__":
-    main()
+
+    run_node_03()

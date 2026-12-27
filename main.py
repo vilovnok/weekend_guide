@@ -1,7 +1,12 @@
 from nodes.node_01_scope_communication import run_node_01
+from nodes.node_03 import run_node_03
 
 
 if __name__ == "__main__":
+
+    # ========================================================
+    # NODE 01 — Scope & Communication
+    # ========================================================
 
     run_node_01(
         input_path="./data/input.json",
@@ -14,4 +19,27 @@ if __name__ == "__main__":
         top_p=1.0,
 
         max_workers=10,
+    )
+
+    # ========================================================
+    # NODE 03 — User Constraints & Dialogue Consistency
+    # ========================================================
+
+    run_node_03(
+        input_path="./data/input.json",
+        output_path="./results/node_03/node_03_results.json",
+        errors_path="./results/node_03/node_03_errors.json",
+
+        provider="direct",
+        model="GigaChat-4-708B-A41B",
+
+        temperature=0.1,
+        top_p=1.0,
+
+        max_workers=10,
+
+        max_retries=3,
+        retry_delay=2,
+
+        checkpoint_every=10,
     )
