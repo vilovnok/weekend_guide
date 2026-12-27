@@ -5,14 +5,14 @@ from typing import Any
 
 from nodes.llm import GigaChatClient
 
+from prompt.node_01_prompt import SYSTEM_PROMPT
+
 
 # ============================================================
 # PATHS
 # ============================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
-PROMPT_PATH = PROJECT_ROOT / "prompts" / "node_01_prompt.txt"
 
 DEFAULT_INPUT_PATH = PROJECT_ROOT / "data" / "input.json"
 
@@ -42,17 +42,7 @@ def load_system_prompt() -> str:
     Загружает системный промпт ноды.
     """
 
-    if not PROMPT_PATH.exists():
-        raise FileNotFoundError(
-            f"Системный промпт не найден: {PROMPT_PATH}"
-        )
-
-    prompt = PROMPT_PATH.read_text(encoding="utf-8")
-
-    if not prompt.strip():
-        raise ValueError("Системный промпт пустой.")
-
-    return prompt
+    return SYSTEM_PROMPT
 
 
 def load_dialogs(input_path: Path) -> list[dict]:
