@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from llm import GigaChatClient
+from nodes.llm import GigaChatClient
 from prompt.node_03_prompt import system_prompt
 
 
