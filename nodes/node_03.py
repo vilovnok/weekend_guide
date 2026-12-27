@@ -22,7 +22,7 @@ RESULTS_DIR = Path("./results/node_03")
 OUTPUT_PATH = RESULTS_DIR / "node_03_results.json"
 ERRORS_PATH = RESULTS_DIR / "node_03_errors.json"
 
-PROVIDER = "sigma"
+PROVIDER = "direct"
 MODEL = "GigaChat-4-708B-A41B"
 
 TEMPERATURE = 0.1
@@ -35,10 +35,15 @@ RETRY_DELAY = 2
 
 CHECKPOINT_EVERY = 10
 
-CRITERIA_NAMES = [
-    "Учёт ограничений пользователя",
-    "Непротиворечивость в диалоге",
-]
+
+# Русские названия используются моделью.
+# Технические названия используются при сохранении результатов
+# и последующем расчёте метрик.
+
+CRITERIA_MAPPING = {
+    "Учёт ограничений пользователя": "User_constraints",
+    "Непротиворечивость в диалоге": "Dialogue_consistency",
+}
 
 
 # ============================================================
@@ -82,6 +87,10 @@ def get_client():
 # ============================================================
 
 def load_json(path: Path):
+    """
+    Загружает JSON-файл.
+    """
+
     with open(path, "r", encoding="utf-8") as file:
         return json.load(file)
 
@@ -113,8 +122,17 @@ def extract_json(text: str):
     Поддерживает ответы с Markdown-блоком ```json.
     """
 
+    if not isinstance(text, str):
+        raise ValueError(
+            f"Ответ модели должен быть строкой, получен: {type(text).__name__}"
+        )
+
     text = text.strip()
 
+    if not text:
+        raise ValueError("Модель вернула пустой ответ")
+
+    # Удаление Markdown-обёртки.
     if text.startswith("```"):
         lines = text.splitlines()
 
@@ -139,9 +157,16 @@ def extract_json(text: str):
         return json.loads(text[start:end + 1])
 
 
+# ============================================================
+# RESULT VALIDATION
+# ============================================================
+
 def validate_result(result):
     """
-    Проверяет структуру ответа и значения критериев.
+    Проверяет структуру ответа модели и значения критериев.
+
+    Преобразует русские названия критериев
+    в технические идентификаторы.
     """
 
     if not isinstance(result, dict):
@@ -155,6 +180,7 @@ def validate_result(result):
     criteria_by_name = {}
 
     for criterion in criteria:
+
         if not isinstance(criterion, dict):
             raise ValueError("Некорректный элемент criteria")
 
@@ -162,7 +188,7 @@ def validate_result(result):
         answer = criterion.get("answer")
         reason = criterion.get("reason")
 
-        if name not in CRITERIA_NAMES:
+        if name not in CRITERIA_MAPPING:
             raise ValueError(f"Неизвестный критерий: {name}")
 
         if name in criteria_by_name:
@@ -179,23 +205,28 @@ def validate_result(result):
                 f"Поле reason должно быть строкой для критерия '{name}'"
             )
 
+        # Преобразование русского названия в техническое.
+        technical_name = CRITERIA_MAPPING[name]
+
         criteria_by_name[name] = {
-            "name": name,
+            "name": technical_name,
             "answer": answer,
             "reason": reason,
         }
 
-    missing = set(CRITERIA_NAMES) - set(criteria_by_name)
+    # Проверяем наличие всех ожидаемых критериев.
+    missing = set(CRITERIA_MAPPING) - set(criteria_by_name)
 
     if missing:
         raise ValueError(
             f"В ответе отсутствуют критерии: {sorted(missing)}"
         )
 
+    # Сохраняем критерии в фиксированном порядке.
     return {
         "criteria": [
             criteria_by_name[name]
-            for name in CRITERIA_NAMES
+            for name in CRITERIA_MAPPING
         ]
     }
 
@@ -230,6 +261,7 @@ def prepare_user_prompt(messages):
 def process_record(item):
     """
     Обрабатывает один диалог.
+
     Возвращает результат с исходным filename.
     """
 
@@ -256,6 +288,7 @@ def process_record(item):
         last_error = None
 
         for attempt in range(1, MAX_RETRIES + 1):
+
             try:
                 response = client.invoke(
                     system_prompt=system_prompt,
@@ -263,6 +296,7 @@ def process_record(item):
                 )
 
                 parsed = extract_json(response)
+
                 validated = validate_result(parsed)
 
                 return {
@@ -271,6 +305,7 @@ def process_record(item):
                 }
 
             except Exception as error:
+
                 last_error = error
 
                 logger.warning(
@@ -290,6 +325,7 @@ def process_record(item):
         )
 
     except Exception as error:
+
         logger.error(
             "[%s] Ошибка обработки: %s",
             filename or "unknown",
@@ -318,12 +354,37 @@ def main():
     input_data = load_json(INPUT_PATH)
 
     if not isinstance(input_data, list):
-        raise ValueError("Входной JSON должен содержать массив объектов")
+        raise ValueError(
+            "Входной JSON должен содержать массив объектов"
+        )
 
     total = len(input_data)
 
+    # Проверяем уникальность filename.
+    filenames = [
+        item.get("filename")
+        for item in input_data
+        if isinstance(item, dict)
+    ]
+
+    if len(filenames) != len(input_data):
+        raise ValueError(
+            "Некоторые элементы входного массива не являются объектами"
+        )
+
+    if any(not filename for filename in filenames):
+        raise ValueError(
+            "В некоторых элементах отсутствует filename"
+        )
+
+    if len(filenames) != len(set(filenames)):
+        raise ValueError(
+            "Во входном файле обнаружены повторяющиеся filename"
+        )
+
     logger.info("Загружено записей: %s", total)
     logger.info("Количество потоков: %s", MAX_WORKERS)
+    logger.info("Провайдер: %s", PROVIDER)
     logger.info("Модель: %s", MODEL)
 
     # --------------------------------------------------------
@@ -333,16 +394,22 @@ def main():
     results_by_filename = {}
 
     if OUTPUT_PATH.exists():
+
         previous_results = load_json(OUTPUT_PATH)
 
-        if isinstance(previous_results, list):
-            for result in previous_results:
-                if (
-                    isinstance(result, dict)
-                    and result.get("filename")
-                    and "error" not in result
-                ):
-                    results_by_filename[result["filename"]] = result
+        if not isinstance(previous_results, list):
+            raise ValueError(
+                f"Файл результатов должен содержать массив: {OUTPUT_PATH}"
+            )
+
+        for result in previous_results:
+
+            if (
+                isinstance(result, dict)
+                and result.get("filename")
+                and "error" not in result
+            ):
+                results_by_filename[result["filename"]] = result
 
     # --------------------------------------------------------
     # Skip already processed records
@@ -358,6 +425,7 @@ def main():
         "Уже обработано: %s",
         len(results_by_filename),
     )
+
     logger.info(
         "Осталось обработать: %s",
         len(pending_items),
@@ -384,13 +452,26 @@ def main():
 
         for future in as_completed(futures):
 
-            result = future.result()
+            try:
+                result = future.result()
+
+            except Exception as error:
+                # Дополнительная защита на случай неожиданного
+                # исключения вне process_record.
+                item = futures[future]
+
+                result = {
+                    "filename": item.get("filename"),
+                    "error": str(error),
+                }
+
             completed += 1
 
             filename = result.get("filename")
 
             if "error" in result:
                 errors.append(result)
+
             else:
                 results_by_filename[filename] = result
 
@@ -411,10 +492,11 @@ def main():
             # ------------------------------------------------
 
             if completed % CHECKPOINT_EVERY == 0:
+
                 ordered_results = [
                     results_by_filename[item["filename"]]
                     for item in input_data
-                    if item.get("filename") in results_by_filename
+                    if item["filename"] in results_by_filename
                 ]
 
                 save_json_atomic(
@@ -427,7 +509,9 @@ def main():
                     errors,
                 )
 
-                logger.info("Промежуточные результаты сохранены.")
+                logger.info(
+                    "Промежуточные результаты сохранены."
+                )
 
     # --------------------------------------------------------
     # Final save
@@ -436,7 +520,7 @@ def main():
     ordered_results = [
         results_by_filename[item["filename"]]
         for item in input_data
-        if item.get("filename") in results_by_filename
+        if item["filename"] in results_by_filename
     ]
 
     save_json_atomic(
@@ -448,6 +532,10 @@ def main():
         ERRORS_PATH,
         errors,
     )
+
+    # --------------------------------------------------------
+    # Final statistics
+    # --------------------------------------------------------
 
     logger.info("=" * 60)
     logger.info("Обработка завершена.")
