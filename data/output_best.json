@@ -2029,28 +2029,6 @@
         }
     },
     {
-        "file_name":"output_201.json",
-        "consistency":0.5,
-        "quality":0.9815951,
-        "result":{
-            "comment":"",
-            "query_ids":[
-
-            ],
-            "session_id":"7aee0865-95f7-326e-876c-fb347c240445",
-            "Language_tone":0,
-            "Factual_accuracy":0,
-            "User_constraints":0,
-            "Off-topic_refusal":0,
-            "Dialogue_consistency":0,
-            "Language_tone_reason":"Нет данных диалога: проверьте названия столбцов в таблице (session_id, query_id, tool, query, answer).\n",
-            "Factual_accuracy_reason":"Нет данных диалога: проверьте названия столбцов в таблице (session_id, query_id, tool, query, answer).\n",
-            "User_constraints_reason":"Нет данных диалога: проверьте названия столбцов в таблице (session_id, query_id, tool, query, answer).\n",
-            "Off-topic_refusal_reason":"Нет данных диалога: проверьте названия столбцов в таблице (session_id, query_id, tool, query, answer).\n",
-            "Dialogue_consistency_reason":"Нет данных диалога: проверьте названия столбцов в таблице (session_id, query_id, tool, query, answer).\n"
-        }
-    },
-    {
         "file_name":"output_202.json",
         "consistency":0.9,
         "quality":0.9815951,
