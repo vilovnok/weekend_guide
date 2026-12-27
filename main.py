@@ -7,7 +7,7 @@ if __name__ == "__main__":
         input_path="./data/input.json",
         output_path="./results/node_01/node_01_results.json",
 
-        provider="вшкусе",
+        provider="direct",
         model="GigaChat-4-708B-A41B",
 
         temperature=0.1,
