@@ -144,20 +144,11 @@ def prepare_predictions(data: list[dict]) -> dict:
 
 def prepare_dialogs(data: list[dict]) -> dict:
     """
-    Создаёт словарь исходных диалогов:
+    Создаёт словарь исходных диалогов по filename.
 
-    {
-        "output_10.json": [
-            {
-                "role": "user",
-                "message": "..."
-            },
-            {
-                "role": "assistant",
-                "message": "..."
-            }
-        ]
-    }
+    Поддерживает:
+    1. Сообщения в виде словарей с author и text.
+    2. Сообщения в виде обычных строк.
     """
 
     prepared = {}
@@ -169,15 +160,47 @@ def prepare_dialogs(data: list[dict]) -> dict:
         if not isinstance(filename, str) or not filename.strip():
             continue
 
-        messages = item.get("data", {}).get("messages", [])
+        dialog_data = item.get("data")
 
-        prepared[filename] = [
-            {
-                "role": message.get("author"),
-                "message": message.get("text", ""),
-            }
-            for message in messages
-        ]
+        if not isinstance(dialog_data, dict):
+            continue
+
+        messages = dialog_data.get("messages", [])
+
+        if not isinstance(messages, list):
+            raise ValueError(
+                f"Поле messages должно быть списком: {filename}. "
+                f"Получен тип: {type(messages).__name__}"
+            )
+
+        prepared_messages = []
+
+        for index, message in enumerate(messages):
+
+            # Стандартный формат: словарь author + text.
+            if isinstance(message, dict):
+
+                prepared_messages.append({
+                    "role": message.get("author", "unknown"),
+                    "message": message.get("text", ""),
+                })
+
+            # Альтернативный формат: обычная строка.
+            elif isinstance(message, str):
+
+                prepared_messages.append({
+                    "role": "unknown",
+                    "message": message,
+                })
+
+            else:
+                raise ValueError(
+                    f"Неизвестный формат сообщения №{index} "
+                    f"в файле {filename}: "
+                    f"{type(message).__name__}"
+                )
+
+        prepared[filename] = prepared_messages
 
     return prepared
 
