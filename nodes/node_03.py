@@ -9,7 +9,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from nodes.llm import GigaChatClient
-from prompt.node_03_prompt import system_prompt
+from prompt.node_03_prompt import SYSTEM_PROMPT
 
 
 # ============================================================
@@ -291,7 +291,7 @@ def process_record(item):
 
             try:
                 response = client.invoke(
-                    system_prompt=system_prompt,
+                    system_prompt=SYSTEM_PROMPT,
                     user_prompt=user_prompt,
                 )
 
