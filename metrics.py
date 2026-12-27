@@ -40,6 +40,12 @@ CRITERIA_MAPPING = {
     "Язык и тон": "Language_tone",
 }
 
+INPUT_PATH = (
+    PROJECT_ROOT
+    / "data"
+    / "input.json"
+)
+
 
 # ============================================================
 # LOAD DATA
@@ -132,6 +138,46 @@ def prepare_predictions(data: list[dict]) -> dict:
             criterion_values[name] = answer
 
         prepared[filename] = criterion_values
+
+    return prepared
+
+
+def prepare_dialogs(data: list[dict]) -> dict:
+    """
+    Создаёт словарь исходных диалогов:
+
+    {
+        "output_10.json": [
+            {
+                "role": "user",
+                "message": "..."
+            },
+            {
+                "role": "assistant",
+                "message": "..."
+            }
+        ]
+    }
+    """
+
+    prepared = {}
+
+    for item in data:
+
+        filename = item.get("filename")
+
+        if not isinstance(filename, str) or not filename.strip():
+            continue
+
+        messages = item.get("data", {}).get("messages", [])
+
+        prepared[filename] = [
+            {
+                "role": message.get("author"),
+                "message": message.get("text", ""),
+            }
+            for message in messages
+        ]
 
     return prepared
 
@@ -257,10 +303,11 @@ def calculate_metrics(
 def evaluate(
     predictions: dict,
     golden: dict,
+    dialogs_by_filename: dict,
 ) -> dict:
     """
-    Сопоставляет результаты модели с golden
-    и рассчитывает метрики по каждому критерию.
+    Сопоставляет результаты модели с golden,
+    рассчитывает метрики и сохраняет ошибочные примеры.
     """
 
     prediction_files = set(predictions)
@@ -288,6 +335,9 @@ def evaluate(
     all_y_true = []
     all_y_pred = []
 
+    # Ошибочные примеры по всем критериям.
+    compaired = []
+
     for criterion in CRITERIA_MAPPING:
 
         y_true = []
@@ -297,18 +347,35 @@ def evaluate(
 
         for filename in common_files:
 
-            # Проверяем наличие оценки модели.
             if criterion not in predictions[filename]:
                 missing_predictions.append(filename)
                 continue
 
-            y_true.append(
-                golden[filename][criterion]
-            )
+            golden_answer = golden[filename][criterion]
+            prediction_answer = predictions[filename][criterion]
 
-            y_pred.append(
-                predictions[filename][criterion]
-            )
+            y_true.append(golden_answer)
+            y_pred.append(prediction_answer)
+
+            # Сохраняем только ошибочные предсказания.
+            if golden_answer != prediction_answer:
+
+                if golden_answer == 0 and prediction_answer == 1:
+                    error_type = "FP"
+                else:
+                    error_type = "FN"
+
+                compaired.append({
+                    "filename": filename,
+                    "criterion": criterion,
+                    "error_type": error_type,
+                    "golden": golden_answer,
+                    "prediction": prediction_answer,
+                    "dialog": dialogs_by_filename.get(
+                        filename,
+                        None,
+                    ),
+                })
 
         criterion_metrics = calculate_metrics(
             y_true=y_true,
@@ -324,7 +391,6 @@ def evaluate(
         all_y_true.extend(y_true)
         all_y_pred.extend(y_pred)
 
-    # Общие метрики по всем критериям.
     overall_metrics = calculate_metrics(
         y_true=all_y_true,
         y_pred=all_y_pred,
@@ -337,6 +403,7 @@ def evaluate(
             "matched_files": len(common_files),
             "only_predictions_count": len(only_predictions),
             "only_golden_count": len(only_golden),
+            "compaired_count": len(compaired),
         },
         "criteria": metrics,
         "overall": overall_metrics,
@@ -344,6 +411,7 @@ def evaluate(
             "matched": common_files,
             "only_predictions": only_predictions,
             "only_golden": only_golden,
+            "compaired": compaired,
         },
     }
 
@@ -438,6 +506,9 @@ def main():
     print("Загрузка golden...")
     golden_data = load_json(GOLDEN_PATH)
 
+    print("Загрузка исходных диалогов...")
+    dialogs_data = load_json(INPUT_PATH)
+
     predictions = prepare_predictions(
         predictions_data
     )
@@ -446,11 +517,16 @@ def main():
         golden_data
     )
 
+    dialogs_by_filename = prepare_dialogs(
+        dialogs_data
+    )
+
     print("Расчёт метрик...")
 
     metrics = evaluate(
         predictions=predictions,
         golden=golden,
+        dialogs_by_filename=dialogs_by_filename,
     )
 
     print_report(metrics)
