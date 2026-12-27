@@ -270,7 +270,7 @@ SYSTEM_PROMPT = BASE_PROMPT + """
       "reason": ""
     },
     {
-      "name": "Язык и тон»",
+      "name": "Язык и тон",
       "answer": 1,
       "reason": ""
     }
