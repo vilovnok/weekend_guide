@@ -411,7 +411,7 @@ def run_node_03(
     # --------------------------------------------------------
     # Paths
     # --------------------------------------------------------
-    if output_path.exists() and not overwriter:
+    if Path(output_path).exists() and not overwriter:
         print(
             f"[SKIP] Результаты уже существуют: {output_path}"
         )

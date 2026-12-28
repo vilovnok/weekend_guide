@@ -395,7 +395,7 @@ def run_node_02(
     6. Сохраняет результаты в исходном порядке.
     """
 
-    if output_path.exists() and not overwriter:
+    if Path(output_path).exists() and not overwriter:
         print(
             f"[SKIP] Результаты уже существуют: {output_path}"
         )

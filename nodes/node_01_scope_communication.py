@@ -404,7 +404,7 @@ def run_node_01(
     5. Сохраняет результаты в исходном порядке диалогов.
     """
 
-    if output_path.exists() and not overwriter:
+    if Path(output_path).exists() and not overwriter:
         print(
             f"[SKIP] Результаты уже существуют: {output_path}"
         )
