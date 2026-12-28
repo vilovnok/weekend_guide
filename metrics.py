@@ -21,6 +21,13 @@ NODE_CONFIG = {
             "Язык и тон": "Language_tone",
         },
     },
+    "node_02": {
+        "path": RESULTS_DIR / "node_02" / "node_02_results.json",
+        "metrics_path": METRICS_DIR / "node_02" / "metrics_node_02.json",
+        "criteria": {
+            "Фактологическая точность": "Factual_accuracy",
+        },
+    },
     "node_03": {
         "path": RESULTS_DIR / "node_03" / "node_03_results.json",
         "metrics_path": METRICS_DIR / "node_03" / "metrics_node_03.json",
