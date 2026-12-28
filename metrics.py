@@ -10,10 +10,12 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 RESULTS_DIR = PROJECT_ROOT / "results"
+METRICS_DIR = PROJECT_ROOT / "metrics"
 
 NODE_CONFIG = {
     "node_01": {
         "path": RESULTS_DIR / "node_01" / "node_01_results.json",
+        "metrics_path": METRICS_DIR / "node_01" / "metrics_node_01.json",
         "criteria": {
             "Отказ по чужой теме": "Off-topic_refusal",
             "Язык и тон": "Language_tone",
@@ -21,6 +23,7 @@ NODE_CONFIG = {
     },
     "node_03": {
         "path": RESULTS_DIR / "node_03" / "node_03_results.json",
+        "metrics_path": METRICS_DIR / "node_03" / "metrics_node_03.json",
         "criteria": {
             "Учёт ограничений пользователя": "User_constraints",
             "Непротиворечивость в диалоге": "Dialogue_consistency",
@@ -79,7 +82,6 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
 
     criterion_mapping = NODE_CONFIG[node_name]["criteria"]
 
-    # Поддерживаем как русские, так и технические названия.
     aliases = {}
 
     for russian_name, technical_name in criterion_mapping.items():
@@ -103,6 +105,13 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
                 f"В результатах {node_name} отсутствует корректный filename"
             )
 
+        if filename in prepared or any(
+            error["filename"] == filename for error in errors
+        ):
+            raise ValueError(
+                f"Повторяющийся filename в {node_name}: {filename}"
+            )
+
         # Ошибки обработки LLM не считаем предсказаниями.
         if "error" in item:
             errors.append({
@@ -117,11 +126,6 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
         if not isinstance(criteria, list):
             raise ValueError(
                 f"Некорректное поле criteria: {filename}, {node_name}"
-            )
-
-        if filename in prepared:
-            raise ValueError(
-                f"Повторяющийся filename в {node_name}: {filename}"
             )
 
         criterion_values = {}
@@ -201,7 +205,6 @@ def prepare_all_predictions() -> tuple:
         active_nodes.append(node_name)
         errors.extend(node_errors)
 
-        # Объединяем результаты разных нод по filename.
         for filename, criteria in node_predictions.items():
 
             if filename not in predictions:
@@ -266,7 +269,6 @@ def prepare_dialogs(data: list[dict]) -> dict:
 
         messages = item_data.get("messages", [])
 
-        # В некоторых записях messages хранится как JSON-строка.
         if isinstance(messages, str):
             try:
                 messages = json.loads(messages)
@@ -447,20 +449,12 @@ def evaluate(
     only_predictions = sorted(prediction_files - golden_files)
     only_golden = sorted(golden_files - prediction_files)
 
-    if not common_files:
-        raise ValueError(
-            "Не найдено ни одного совпадающего filename."
-        )
-
     metrics = {}
 
     all_y_true = []
     all_y_pred = []
 
-    # Ошибочные примеры по всем критериям.
     compared = []
-
-    # Отсутствующие оценки по каждому критерию.
     missing_by_criterion = {}
 
     for criterion in active_criteria:
@@ -485,7 +479,6 @@ def evaluate(
             y_true.append(golden_answer)
             y_pred.append(prediction_answer)
 
-            # Сохраняем только ошибочные предсказания.
             if golden_answer != prediction_answer:
 
                 error_type = (
@@ -536,6 +529,11 @@ def evaluate(
             "only_golden_count": len(only_golden),
             "compared_count": len(compared),
             "processing_errors_count": len(processing_errors),
+            "evaluated_count": len(all_y_true),
+            "missing_predictions_count": sum(
+                len(items)
+                for items in missing_by_criterion.values()
+            ),
         },
         "criteria": metrics,
         "overall": overall_metrics,
@@ -548,6 +546,78 @@ def evaluate(
             "processing_errors": processing_errors,
         },
     }
+
+
+# ============================================================
+# NODE METRICS
+# ============================================================
+
+def save_node_metrics(
+    node_name: str,
+    predictions: dict,
+    golden: dict,
+    dialogs_by_filename: dict,
+    processing_errors: list[dict],
+) -> dict:
+    """
+    Рассчитывает и сохраняет отдельные метрики одной ноды.
+
+    Например:
+    metrics/node_03/metrics_node_03.json
+
+    Содержит:
+    - метрики критериев;
+    - TP / FP / FN / TN;
+    - ошибочные примеры;
+    - полные диалоги;
+    - ошибки обработки;
+    - отсутствующие предсказания.
+    """
+
+    config = NODE_CONFIG[node_name]
+
+    active_criteria = list(config["criteria"].values())
+
+    node_predictions = {}
+
+    for filename, criteria in predictions.items():
+
+        filtered = {
+            criterion: answer
+            for criterion, answer in criteria.items()
+            if criterion in active_criteria
+        }
+
+        if filtered:
+            node_predictions[filename] = filtered
+
+    node_errors = [
+        error
+        for error in processing_errors
+        if error.get("node") == node_name
+    ]
+
+    node_metrics = evaluate(
+        predictions=node_predictions,
+        golden=golden,
+        dialogs_by_filename=dialogs_by_filename,
+        active_criteria=active_criteria,
+        active_nodes=[node_name],
+        processing_errors=node_errors,
+    )
+
+    output_path = config["metrics_path"]
+
+    save_metrics(
+        metrics=node_metrics,
+        output_path=output_path,
+    )
+
+    print(
+        f"[SAVED] Метрики {node_name}: {output_path}"
+    )
+
+    return node_metrics
 
 
 # ============================================================
@@ -572,6 +642,8 @@ def print_report(metrics: dict) -> None:
     print(f"Только в golden: {summary['only_golden_count']}")
     print(f"Ошибочных предсказаний: {summary['compared_count']}")
     print(f"Ошибок обработки нод: {summary['processing_errors_count']}")
+    print(f"Оценённых пар критерий/файл: {summary['evaluated_count']}")
+    print(f"Отсутствующих оценок: {summary['missing_predictions_count']}")
 
     for criterion, values in metrics["criteria"].items():
 
@@ -685,10 +757,10 @@ def main():
     )
 
     # --------------------------------------------------------
-    # Evaluation
+    # Evaluation: combined
     # --------------------------------------------------------
 
-    print("\nРасчёт метрик...")
+    print("\nРасчёт общих метрик...")
 
     metrics = evaluate(
         predictions=predictions,
@@ -700,13 +772,31 @@ def main():
     )
 
     # --------------------------------------------------------
-    # Report
+    # Individual node metrics
     # --------------------------------------------------------
+
+    print("\nРасчёт отдельных метрик нод...")
+
+    for node_name in active_nodes:
+
+        save_node_metrics(
+            node_name=node_name,
+            predictions=predictions,
+            golden=golden,
+            dialogs_by_filename=dialogs_by_filename,
+            processing_errors=processing_errors,
+        )
+
+    # --------------------------------------------------------
+    # Combined report
+    # --------------------------------------------------------
+
+    print("\nОбщие метрики:")
 
     print_report(metrics)
 
     # --------------------------------------------------------
-    # Save
+    # Save combined metrics
     # --------------------------------------------------------
 
     save_metrics(
@@ -714,7 +804,11 @@ def main():
         output_path=METRICS_PATH,
     )
 
-    print(f"\nМетрики сохранены: {METRICS_PATH}")
+    print(f"\nОбщие метрики сохранены: {METRICS_PATH}")
+
+    print("\n" + "=" * 70)
+    print("РАСЧЁТ МЕТРИК ЗАВЕРШЁН")
+    print("=" * 70)
 
 
 if __name__ == "__main__":
