@@ -36,6 +36,7 @@ class GigaChatClient:
         model: str = DEFAULT_MODEL,
         temperature: float = DEFAULT_TEMPERATURE,
         top_p: float = DEFAULT_TOP_P,
+        enable_web_search: bool = False,
     ):
         if provider not in ENDPOINTS:
             raise ValueError(
@@ -48,25 +49,76 @@ class GigaChatClient:
         self.model = model
         self.temperature = temperature
         self.top_p = top_p
+        self.enable_web_search = enable_web_search
 
         self.token = self._get_token()
-
         self.session = requests.Session()
 
     def _get_token(self) -> str:
-        cfg_path = os.path.expanduser(
-            CFG[self.provider]
-        )
-
+        cfg_path = os.path.expanduser(CFG[self.provider])
         client = TagmeClientAdvanced(cfg_path)
 
         return client.client.token
+
+    @staticmethod
+    def _extract_content(data: dict) -> str:
+        """
+        Извлекает текст ответа из стандартного OpenAI-формата
+        или формата aihf.
+        """
+
+        choices = data.get("choices") or []
+
+        if not choices:
+            raise ValueError(
+                f"Модель вернула пустой choices: {data}"
+            )
+
+        choice = choices[0]
+
+        # Формат aihf.
+        if "messages" in choice:
+            messages = choice.get("messages") or []
+
+            if not messages:
+                raise ValueError(
+                    f"В ответе aihf отсутствует messages: {data}"
+                )
+
+            message = messages[0] or {}
+            content = message.get("content", "")
+
+        # Стандартный OpenAI-формат.
+        else:
+            message = choice.get("message") or {}
+            content = message.get("content", "")
+
+        if isinstance(content, list):
+            content = " ".join(
+                part.get("text", "")
+                for part in content
+                if isinstance(part, dict)
+            )
+
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError(
+                f"Модель вернула пустой ответ. "
+                f"Возможная причина — незавершённый вызов инструмента. "
+                f"Ответ API: {data}"
+            )
+
+        return content
 
     def invoke(
         self,
         system_prompt: str,
         user_prompt: str,
     ) -> str:
+        """
+        Отправляет запрос модели.
+
+        При enable_web_search=True подключает инструмент web_search.
+        """
 
         payload = {
             "model": self.model,
@@ -83,8 +135,18 @@ class GigaChatClient:
             "temperature": self.temperature,
             "top_p": self.top_p,
             "max_tokens": MAX_TOKENS,
-            "profanity_check": False,
         }
+
+        if self.enable_web_search:
+            payload["tools"] = [
+                {
+                    "type": "web_search"
+                }
+            ]
+
+        # GigaChat direct и ift — отключаем проверку цензуры.
+        if self.provider in ("direct", "ift"):
+            payload["profanity_check"] = False
 
         headers = {
             "Authorization": f"Bearer {self.token}",
@@ -117,27 +179,5 @@ class GigaChatClient:
         response.raise_for_status()
 
         data = response.json()
-        choices = data.get("choices") or []
 
-        if not choices:
-            raise ValueError(
-                f"Модель вернула пустой choices: {data}"
-            )
-
-        content = (
-            choices[0].get("message") or {}
-        ).get("content", "")
-
-        if isinstance(content, list):
-            content = " ".join(
-                part.get("text", "")
-                for part in content
-                if isinstance(part, dict)
-            )
-
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError(
-                f"Модель вернула пустой ответ: {data}"
-            )
-
-        return content
+        return self._extract_content(data)
