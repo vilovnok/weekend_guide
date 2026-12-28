@@ -1,5 +1,5 @@
 
-from nodes.node_01_scope_communication import run_node_01
+from nodes.node_01 import run_node_01
 from nodes.node_02_demo import run_node_02
 from nodes.node_03 import run_node_03
 
@@ -33,7 +33,7 @@ if __name__ == "__main__":
         output_path="./results/node_02/node_02_results.json",
 
         provider="vsellm",
-        model="google/gemini-3.1-flash-lite",
+        model="google/gemini-3.8-flash",
 
         temperature=0.1,
         top_p=1.0,
