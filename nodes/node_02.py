@@ -357,9 +357,13 @@ def save_results(
         exist_ok=True,
     )
 
+    output_data = {
+        "criteria": results
+    }
+
     with output_path.open("w", encoding="utf-8") as file:
         json.dump(
-            results,
+            output_data,
             file,
             ensure_ascii=False,
             indent=2,
