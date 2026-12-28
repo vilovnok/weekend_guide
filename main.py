@@ -38,7 +38,7 @@ if __name__ == "__main__":
         temperature=0.1,
         top_p=1.0,
 
-        max_workers=10,
+        max_workers=8,
         overwriter=False,
     )
 
