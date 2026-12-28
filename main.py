@@ -31,8 +31,8 @@ if __name__ == "__main__":
         input_path="./data/input.json",
         output_path="./results/node_02/node_02_results.json",
 
-        provider="direct",
-        model="GigaChat-4-708B-A41B",
+        provider="vsellm",
+        model="google/gemini-3.1-flash-lite",
 
         temperature=0.1,
         top_p=1.0,
