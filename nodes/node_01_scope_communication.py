@@ -392,6 +392,7 @@ def run_node_01(
     temperature: float = 0.1,
     top_p: float = 1.0,
     max_workers: int = 5,
+    overwriter: bool = False,
 ) -> list[dict]:
     """
     Запускает Node 01 на всём датасете в несколько потоков.
@@ -402,6 +403,13 @@ def run_node_01(
     4. Повторяет запросы при ошибках до MAX_RETRIES раз.
     5. Сохраняет результаты в исходном порядке диалогов.
     """
+
+    if output_path.exists() and not overwriter:
+        print(
+            f"[SKIP] Результаты уже существуют: {output_path}"
+        )
+        return
+    
 
     if max_workers < 1:
         raise ValueError("max_workers должен быть не меньше 1.")

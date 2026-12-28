@@ -393,6 +393,7 @@ def run_node_03(
     retry_delay=DEFAULT_RETRY_DELAY,
 
     checkpoint_every=DEFAULT_CHECKPOINT_EVERY,
+    overwriter: bool = False,
 ):
     """
     Запускает Node 03.
@@ -410,7 +411,12 @@ def run_node_03(
     # --------------------------------------------------------
     # Paths
     # --------------------------------------------------------
-
+    if output_path.exists() and not overwriter:
+        print(
+            f"[SKIP] Результаты уже существуют: {output_path}"
+        )
+        return
+    
     input_path = Path(input_path)
 
     if output_path is None:

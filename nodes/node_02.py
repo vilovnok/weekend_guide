@@ -382,6 +382,7 @@ def run_node_02(
     temperature: float = 0.1,
     top_p: float = 1.0,
     max_workers: int = 5,
+    overwriter: bool = False,
 ) -> list[dict]:
     """
     Запускает Node 02 на всём датасете.
@@ -394,6 +395,12 @@ def run_node_02(
     6. Сохраняет результаты в исходном порядке.
     """
 
+    if output_path.exists() and not overwriter:
+        print(
+            f"[SKIP] Результаты уже существуют: {output_path}"
+        )
+        return
+    
     if max_workers < 1:
         raise ValueError(
             "max_workers должен быть не меньше 1."

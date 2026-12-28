@@ -21,6 +21,7 @@ if __name__ == "__main__":
         top_p=1.0,
 
         max_workers=10,
+        overwriter=False,
     )
 
     # ========================================================
@@ -38,6 +39,7 @@ if __name__ == "__main__":
         top_p=1.0,
 
         max_workers=10,
+        overwriter=False,
     )
 
     # ========================================================
@@ -61,4 +63,5 @@ if __name__ == "__main__":
         retry_delay=2,
 
         checkpoint_every=10,
+        overwriter=False,
     )
