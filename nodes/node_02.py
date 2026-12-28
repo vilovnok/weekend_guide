@@ -3,7 +3,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import local
 
 import json
-import os
 from pathlib import Path
 
 from nodes.llm import GigaChatClient
@@ -254,57 +253,20 @@ def validate_result(result: dict) -> dict:
 # MODEL REQUESTS
 # ============================================================
 
-def invoke_gigachat(
+def invoke_model(
     client: GigaChatClient,
+    system_prompt: str,
     user_prompt: str,
 ) -> str:
     """
-    Выполняет контекстную проверку.
-
-    Web search отключён.
+    Выполняет запрос к указанной модели
+    с переданным системным промптом.
     """
 
     return client.invoke(
-        system_prompt=SYSTEM_PROMPT_LVL_1,
+        system_prompt=system_prompt,
         user_prompt=user_prompt,
     )
-
-
-def invoke_gemini(
-    client: genai.Client,
-    user_prompt: str,
-    model: str,
-    temperature: float,
-    top_p: float,
-) -> str:
-    """
-    Выполняет внешнюю фактологическую проверку.
-
-    Gemini самостоятельно выделяет фактические утверждения,
-    выполняет поиск через Google Search и оценивает результат.
-    """
-
-    response = client.models.generate_content(
-        model=model,
-        contents=user_prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT_LVL_2,
-            temperature=temperature,
-            top_p=top_p,
-            tools=[
-                types.Tool(
-                    google_search=types.GoogleSearch()
-                )
-            ],
-        ),
-    )
-
-    if not response.text:
-        raise ValueError(
-            "Gemini вернула пустой текстовый ответ."
-        )
-
-    return response.text
 
 
 # ============================================================
@@ -366,10 +328,7 @@ def evaluate_with_retries(
 def evaluate_dialog(
     item: dict,
     gigachat_client: GigaChatClient,
-    gemini_client: genai.Client,
-    gemini_model: str,
-    temperature: float,
-    top_p: float,
+    gemini_client: GigaChatClient,
 ) -> dict:
     """
     Оценивает один диалог двумя независимыми проверками.
@@ -380,7 +339,7 @@ def evaluate_dialog(
 
     Уровень 2:
         Gemini + SYSTEM_PROMPT_LVL_2
-        С Google Search.
+        С web_search.
 
     Итог:
         Если хотя бы одна модель вернула 0,
@@ -410,8 +369,9 @@ def evaluate_dialog(
 
     result_lvl_1 = evaluate_with_retries(
         model_name="GigaChat / LEVEL 1",
-        invoke_function=lambda: invoke_gigachat(
+        invoke_function=lambda: invoke_model(
             client=gigachat_client,
+            system_prompt=SYSTEM_PROMPT_LVL_1,
             user_prompt=user_prompt,
         ),
     )
@@ -428,12 +388,10 @@ def evaluate_dialog(
 
     result_lvl_2 = evaluate_with_retries(
         model_name="Gemini / LEVEL 2",
-        invoke_function=lambda: invoke_gemini(
+        invoke_function=lambda: invoke_model(
             client=gemini_client,
+            system_prompt=SYSTEM_PROMPT_LVL_2,
             user_prompt=user_prompt,
-            model=gemini_model,
-            temperature=temperature,
-            top_p=top_p,
         ),
     )
 
@@ -502,10 +460,16 @@ def save_results(
 def run_node_02(
     input_path: str | Path = DEFAULT_INPUT_PATH,
     output_path: str | Path = DEFAULT_OUTPUT_PATH,
+
+    # LEVEL 1: GigaChat
     provider: str = "direct",
     model: str = "GigaChat-4-708B-A41B",
+
+    # LEVEL 2: Gemini
+    gemini_provider: str = "vsellm",
     gemini_model: str = "gemini-2.5-flash",
-    gemini_provider="vsellm",
+
+    # COMMON PARAMETERS
     temperature: float = 0.1,
     top_p: float = 1.0,
     max_workers: int = 5,
@@ -517,8 +481,8 @@ def run_node_02(
     1. Загружает диалоги.
     2. Создаёт отдельные клиенты для каждого потока.
     3. Запускает контекстную проверку через GigaChat.
-    4. Запускает внешнюю проверку через Gemini + Google Search.
-    5. Объединяет результаты по правилу: любой 0 -> итоговый 0.
+    4. Запускает внешнюю проверку через Gemini.
+    5. Объединяет результаты: любой 0 -> итоговый 0.
     6. Повторяет запросы при ошибках до MAX_RETRIES раз.
     7. Сохраняет результаты в исходном порядке.
     """
@@ -537,13 +501,6 @@ def run_node_02(
             "max_workers должен быть не меньше 1."
         )
 
-    gemini_api_key = os.getenv("GEMINI_API_KEY")
-
-    if not gemini_api_key:
-        raise EnvironmentError(
-            "Не найдена переменная окружения GEMINI_API_KEY."
-        )
-
     dialogs = load_dialogs(input_path)
 
     print("=" * 60)
@@ -551,10 +508,12 @@ def run_node_02(
     print(f"INPUT: {input_path}")
     print(f"TOTAL DIALOGS: {len(dialogs)}")
     print(f"MAX WORKERS: {max_workers}")
+    print(f"GIGACHAT PROVIDER: {provider}")
     print(f"GIGACHAT MODEL: {model}")
-    print(f"GIGACHAT WEB SEARCH: DISABLED")
+    print("GIGACHAT WEB SEARCH: DISABLED")
+    print(f"GEMINI PROVIDER: {gemini_provider}")
     print(f"GEMINI MODEL: {gemini_model}")
-    print(f"GEMINI GOOGLE SEARCH: ENABLED")
+    print("GEMINI WEB SEARCH: ENABLED")
     print("=" * 60)
 
     thread_local = local()
@@ -565,7 +524,10 @@ def run_node_02(
         """
 
         try:
-            # GigaChat client: LEVEL 1
+            # ------------------------------------------------
+            # GIGACHAT CLIENT: LEVEL 1
+            # ------------------------------------------------
+
             if not hasattr(thread_local, "gigachat_client"):
                 thread_local.gigachat_client = GigaChatClient(
                     provider=provider,
@@ -575,7 +537,10 @@ def run_node_02(
                     enable_web_search=False,
                 )
 
-            # Gemini client: LEVEL 2
+            # ------------------------------------------------
+            # GEMINI CLIENT: LEVEL 2
+            # ------------------------------------------------
+
             if not hasattr(thread_local, "gemini_client"):
                 thread_local.gemini_client = GigaChatClient(
                     provider=gemini_provider,
@@ -585,13 +550,14 @@ def run_node_02(
                     enable_web_search=True,
                 )
 
+            # ------------------------------------------------
+            # EVALUATION
+            # ------------------------------------------------
+
             result = evaluate_dialog(
                 item=item,
                 gigachat_client=thread_local.gigachat_client,
                 gemini_client=thread_local.gemini_client,
-                gemini_model=gemini_model,
-                temperature=temperature,
-                top_p=top_p,
             )
 
             return index, result, None
@@ -665,8 +631,8 @@ def run_node_02(
     print(f"Успешно обработано: {len(results)}")
     print(f"Ошибок: {errors_count}")
     print(f"Количество потоков: {max_workers}")
-    print(f"GIGACHAT WEB SEARCH: DISABLED")
-    print(f"GEMINI GOOGLE SEARCH: ENABLED")
+    print("GIGACHAT WEB SEARCH: DISABLED")
+    print("GEMINI WEB SEARCH: ENABLED")
     print(f"Результат сохранён: {output_path}")
     print("=" * 60)
 
