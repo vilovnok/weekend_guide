@@ -6,9 +6,6 @@ import json
 import os
 from pathlib import Path
 
-from google import genai
-from google.genai import types
-
 from nodes.llm import GigaChatClient
 from prompt.node_02_prompt import (
     SYSTEM_PROMPT_LVL_1,
