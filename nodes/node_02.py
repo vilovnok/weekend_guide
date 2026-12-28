@@ -315,7 +315,7 @@ def evaluate_dialog(
             validated_result = validate_result(parsed_result)
 
             return {
-                **validated_result,
+                "criteria": [validated_result],
                 "filename": filename,
             }
 
@@ -350,6 +350,20 @@ def save_results(
 ) -> None:
     """
     Сохраняет результаты оценки в JSON-файл.
+
+    Формат:
+    [
+        {
+            "criteria": [
+                {
+                    "name": "...",
+                    "answer": 1,
+                    "reason": "..."
+                }
+            ],
+            "filename": "..."
+        }
+    ]
     """
 
     output_path.parent.mkdir(
@@ -357,18 +371,13 @@ def save_results(
         exist_ok=True,
     )
 
-    output_data = {
-        "criteria": results
-    }
-
     with output_path.open("w", encoding="utf-8") as file:
         json.dump(
-            output_data,
+            results,
             file,
             ensure_ascii=False,
             indent=2,
         )
-
 
 # ============================================================
 # NODE RUNNER
@@ -490,11 +499,13 @@ def run_node_02(
 
             results_by_index[index] = result
 
+            criterion = result["criteria"][0]
+
             print(
-                f"  {result['name']}: {result['answer']}"
+                f"  {criterion['name']}: {criterion['answer']}"
             )
             print(
-                f"  Обоснование: {result['reason']}"
+                f"  Обоснование: {criterion['reason']}"
             )
 
     results = [
