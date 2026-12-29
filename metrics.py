@@ -431,6 +431,33 @@ def calculate_metrics(
     }
 
 
+def calculate_macro_average_accuracy(criteria_metrics: dict) -> dict:
+    """
+    Рассчитывает Macro Average Accuracy.
+
+    Accuracy каждого критерия имеет одинаковый вес.
+    Критерии без оценённых примеров (total = 0)
+    не участвуют в усреднении.
+    """
+
+    accuracies = [
+        (values["tp"] + values["tn"]) / values["total"]
+        for values in criteria_metrics.values()
+        if values["total"] > 0
+    ]
+
+    macro_accuracy = (
+        sum(accuracies) / len(accuracies)
+        if accuracies
+        else 0.0
+    )
+
+    return {
+        "accuracy": round(macro_accuracy, 5),
+        "criteria_count": len(accuracies),
+    }
+
+
 # ============================================================
 # EVALUATION
 # ============================================================
@@ -453,6 +480,10 @@ def evaluate(
     micro_average:
         Метрики бинарной классификации по всем
         отдельным парам диалог-критерий.
+
+    macro_average_accuracy:
+        Среднее Accuracy по отдельным критериям
+        с одинаковым весом каждого критерия.
 
     criteria:
         Индивидуальные метрики каждого критерия.
@@ -583,6 +614,14 @@ def evaluate(
         y_pred=all_y_pred,
     )
 
+    # ========================================================
+    # MACRO AVERAGE ACCURACY
+    # ========================================================
+
+    macro_average_accuracy = calculate_macro_average_accuracy(
+        criteria_metrics=metrics,
+    )
+
     return {
         "summary": {
             "active_nodes": active_nodes,
@@ -603,6 +642,7 @@ def evaluate(
         "criteria": metrics,
         "overall": overall_metrics,
         "micro_average": micro_average,
+        "macro_average_accuracy": macro_average_accuracy,
         "files": {
             "matched": common_files,
             "only_predictions": only_predictions,
@@ -612,6 +652,7 @@ def evaluate(
             "processing_errors": processing_errors,
         },
     }
+
 
 # ============================================================
 # NODE METRICS
@@ -636,7 +677,8 @@ def save_node_metrics(
     - ошибочные примеры;
     - полные диалоги;
     - ошибки обработки;
-    - отсутствующие предсказания.
+    - отсутствующие предсказания;
+    - Macro Average Accuracy.
     """
 
     config = NODE_CONFIG[node_name]
@@ -757,8 +799,19 @@ def print_report(metrics: dict) -> None:
     for name, value in metrics["micro_average"].items():
         print(f"{name}: {value}")
 
+    # --------------------------------------------------------
+    # MACRO AVERAGE ACCURACY
+    # --------------------------------------------------------
+
+    print("\n" + "=" * 70)
+    print("MACRO AVERAGE ACCURACY")
     print("=" * 70)
-    
+
+    for name, value in metrics["macro_average_accuracy"].items():
+        print(f"{name}: {value}")
+
+    print("=" * 70)
+
 
 # ============================================================
 # SAVE METRICS
