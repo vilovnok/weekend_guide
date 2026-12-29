@@ -444,8 +444,18 @@ def evaluate(
     processing_errors: list[dict],
 ) -> dict:
     """
-    Сопоставляет результаты модели с golden,
-    рассчитывает метрики и сохраняет ошибочные примеры.
+    Сопоставляет результаты модели с golden.
+
+    overall:
+        Exact Match Accuracy — полное совпадение всех
+        активных критериев внутри одного диалога.
+
+    micro_average:
+        Метрики бинарной классификации по всем
+        отдельным парам диалог-критерий.
+
+    criteria:
+        Индивидуальные метрики каждого критерия.
     """
 
     prediction_files = set(predictions)
@@ -463,6 +473,50 @@ def evaluate(
 
     compared = []
     missing_by_criterion = {}
+
+    # ========================================================
+    # OVERALL — EXACT MATCH
+    # ========================================================
+
+    total_dialogues = len(golden_files)
+    exact_matches = 0
+
+    for filename in sorted(golden_files):
+
+        dialogue_match = True
+
+        for criterion in active_criteria:
+
+            golden_answer = golden[filename][criterion]
+
+            prediction_answer = predictions.get(
+                filename, {}
+            ).get(criterion)
+
+            # Отсутствует предсказание.
+            if prediction_answer is None:
+                dialogue_match = False
+                continue
+
+            # Хотя бы один критерий не совпал.
+            if golden_answer != prediction_answer:
+                dialogue_match = False
+
+        if dialogue_match:
+            exact_matches += 1
+
+    overall_metrics = {
+        "total_dialogues": total_dialogues,
+        "exact_matches": exact_matches,
+        "exact_match_accuracy": round(
+            exact_matches / total_dialogues,
+            5,
+        ) if total_dialogues else 0.0,
+    }
+
+    # ========================================================
+    # CRITERIA METRICS
+    # ========================================================
 
     for criterion in active_criteria:
 
@@ -520,7 +574,11 @@ def evaluate(
         all_y_true.extend(y_true)
         all_y_pred.extend(y_pred)
 
-    overall_metrics = calculate_metrics(
+    # ========================================================
+    # MICRO AVERAGE
+    # ========================================================
+
+    micro_average = calculate_metrics(
         y_true=all_y_true,
         y_pred=all_y_pred,
     )
@@ -544,6 +602,7 @@ def evaluate(
         },
         "criteria": metrics,
         "overall": overall_metrics,
+        "micro_average": micro_average,
         "files": {
             "matched": common_files,
             "only_predictions": only_predictions,
@@ -553,7 +612,6 @@ def evaluate(
             "processing_errors": processing_errors,
         },
     }
-
 
 # ============================================================
 # NODE METRICS
@@ -652,6 +710,10 @@ def print_report(metrics: dict) -> None:
     print(f"Оценённых пар критерий/файл: {summary['evaluated_count']}")
     print(f"Отсутствующих оценок: {summary['missing_predictions_count']}")
 
+    # --------------------------------------------------------
+    # CRITERIA
+    # --------------------------------------------------------
+
     for criterion, values in metrics["criteria"].items():
 
         print("\n" + "-" * 70)
@@ -673,15 +735,30 @@ def print_report(metrics: dict) -> None:
             f"{len(values['missing_predictions'])}"
         )
 
+    # --------------------------------------------------------
+    # OVERALL — EXACT MATCH
+    # --------------------------------------------------------
+
     print("\n" + "=" * 70)
-    print("OVERALL")
+    print("OVERALL — EXACT MATCH")
     print("=" * 70)
 
     for name, value in metrics["overall"].items():
         print(f"{name}: {value}")
 
+    # --------------------------------------------------------
+    # MICRO AVERAGE
+    # --------------------------------------------------------
+
+    print("\n" + "=" * 70)
+    print("MICRO AVERAGE")
     print("=" * 70)
 
+    for name, value in metrics["micro_average"].items():
+        print(f"{name}: {value}")
+
+    print("=" * 70)
+    
 
 # ============================================================
 # SAVE METRICS
