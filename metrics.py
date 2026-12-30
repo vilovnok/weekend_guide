@@ -42,6 +42,7 @@ GOLDEN_PATH = PROJECT_ROOT / "data" / "output_best.json"
 INPUT_PATH = PROJECT_ROOT / "data" / "input.json"
 
 METRICS_PATH = RESULTS_DIR / "metrics.json"
+ERROR_PATH = METRICS_DIR / "error.json"
 
 
 # ============================================================
@@ -84,19 +85,31 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
 
     Возвращает:
     - predictions;
-    - errors.
+    - processing_errors;
+    - criterion_name_errors.
     """
 
     criterion_mapping = NODE_CONFIG[node_name]["criteria"]
 
+    # Алиасы критериев текущей ноды.
     aliases = {}
 
     for russian_name, technical_name in criterion_mapping.items():
-        aliases[russian_name] = technical_name
-        aliases[technical_name] = technical_name
+        aliases[normalize_name(russian_name)] = technical_name
+        aliases[normalize_name(technical_name)] = technical_name
+
+    # Все известные названия критериев проекта.
+    # Критерии других нод не считаем ошибками названия.
+    all_known_names = set()
+
+    for config in NODE_CONFIG.values():
+        for russian_name, technical_name in config["criteria"].items():
+            all_known_names.add(normalize_name(russian_name))
+            all_known_names.add(normalize_name(technical_name))
 
     prepared = {}
-    errors = []
+    processing_errors = []
+    criterion_name_errors = []
 
     for item in data:
 
@@ -113,7 +126,8 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
             )
 
         if filename in prepared or any(
-            error["filename"] == filename for error in errors
+            error["filename"] == filename
+            for error in processing_errors
         ):
             raise ValueError(
                 f"Повторяющийся filename в {node_name}: {filename}"
@@ -121,7 +135,7 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
 
         # Ошибки обработки LLM не считаем предсказаниями.
         if "error" in item:
-            errors.append({
+            processing_errors.append({
                 "node": node_name,
                 "filename": filename,
                 "error": item["error"],
@@ -137,17 +151,38 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
 
         criterion_values = {}
 
-        for criterion in criteria:
+        for index, criterion in enumerate(criteria):
 
             if not isinstance(criterion, dict):
                 raise ValueError(
                     f"Некорректный элемент criteria: {filename}"
                 )
 
-            name = normalize_name(criterion.get("name", ""))
+            raw_name = criterion.get("name", "")
+            name = normalize_name(raw_name)
 
-            # Игнорируем критерии, не относящиеся к текущей ноде.
+            # Критерий не относится к текущей ноде.
             if name not in aliases:
+
+                # Если название неизвестно во всём проекте,
+                # фиксируем ошибку сопоставления.
+                if name not in all_known_names:
+                    criterion_name_errors.append({
+                        "node": node_name,
+                        "filename": filename,
+                        "criterion_index": index,
+                        "prediction_name": raw_name,
+                        "normalized_prediction_name": name,
+                        "expected_names": [
+                            {
+                                "russian_name": russian_name,
+                                "technical_name": technical_name,
+                            }
+                            for russian_name, technical_name
+                            in criterion_mapping.items()
+                        ],
+                    })
+
                 continue
 
             technical_name = aliases[name]
@@ -169,7 +204,7 @@ def prepare_predictions(node_name: str, data: list[dict]) -> tuple:
 
         prepared[filename] = criterion_values
 
-    return prepared, errors
+    return prepared, processing_errors, criterion_name_errors
 
 
 def prepare_all_predictions() -> tuple:
@@ -180,12 +215,14 @@ def prepare_all_predictions() -> tuple:
     Возвращает:
     - общий словарь predictions;
     - список активных нод;
-    - список ошибок обработки.
+    - список ошибок обработки;
+    - список ошибок названий критериев.
     """
 
     predictions = {}
     active_nodes = []
-    errors = []
+    processing_errors = []
+    criterion_name_errors = []
 
     for node_name, config in NODE_CONFIG.items():
 
@@ -204,13 +241,18 @@ def prepare_all_predictions() -> tuple:
                 f"Файл результатов {node_name} должен содержать массив"
             )
 
-        node_predictions, node_errors = prepare_predictions(
+        (
+            node_predictions,
+            node_errors,
+            node_name_errors,
+        ) = prepare_predictions(
             node_name=node_name,
             data=node_data,
         )
 
         active_nodes.append(node_name)
-        errors.extend(node_errors)
+        processing_errors.extend(node_errors)
+        criterion_name_errors.extend(node_name_errors)
 
         for filename, criteria in node_predictions.items():
 
@@ -230,7 +272,8 @@ def prepare_all_predictions() -> tuple:
         print(
             f"[OK] {node_name}: "
             f"успешных записей {len(node_predictions)}, "
-            f"ошибок {len(node_errors)}"
+            f"ошибок обработки {len(node_errors)}, "
+            f"ошибок названий {len(node_name_errors)}"
         )
 
     if not active_nodes:
@@ -238,7 +281,12 @@ def prepare_all_predictions() -> tuple:
             "Не найдено ни одного файла с результатами нод."
         )
 
-    return predictions, active_nodes, errors
+    return (
+        predictions,
+        active_nodes,
+        processing_errors,
+        criterion_name_errors,
+    )
 
 
 def prepare_dialogs(data: list[dict]) -> dict:
@@ -310,16 +358,7 @@ def prepare_dialogs(data: list[dict]) -> dict:
 
 def prepare_golden(data: list[dict], active_criteria: list[str]) -> dict:
     """
-    Преобразует golden в словарь:
-
-    {
-        "output_10.json": {
-            "Off-topic_refusal": 1,
-            "Language_tone": 1,
-            "User_constraints": 1,
-            "Dialogue_consistency": 0
-        }
-    }
+    Преобразует golden в словарь.
 
     Загружает только критерии активных нод.
     """
@@ -364,6 +403,108 @@ def prepare_golden(data: list[dict], active_criteria: list[str]) -> dict:
         prepared[filename] = criterion_values
 
     return prepared
+
+
+# ============================================================
+# ERROR DIAGNOSTICS
+# ============================================================
+
+def build_missing_criteria(
+    predictions: dict,
+    golden: dict,
+    active_nodes: list[str],
+) -> list[dict]:
+    """
+    Находит ожидаемые критерии, отсутствующие в Prediction.
+
+    Пропущенный критерий не считается классом 0.
+    """
+
+    missing_criteria = []
+
+    criterion_info = {}
+
+    for node_name in active_nodes:
+
+        for russian_name, technical_name in (
+            NODE_CONFIG[node_name]["criteria"].items()
+        ):
+            criterion_info[technical_name] = {
+                "node": node_name,
+                "russian_name": russian_name,
+            }
+
+    for filename in sorted(golden):
+
+        for criterion in golden[filename]:
+
+            prediction_answer = predictions.get(
+                filename, {}
+            ).get(criterion)
+
+            if prediction_answer is not None:
+                continue
+
+            info = criterion_info[criterion]
+
+            missing_criteria.append({
+                "filename": filename,
+                "node": info["node"],
+                "criterion": criterion,
+                "criterion_name": info["russian_name"],
+                "golden": golden[filename][criterion],
+            })
+
+    return missing_criteria
+
+
+def save_errors(
+    criterion_name_errors: list[dict],
+    missing_criteria: list[dict],
+    output_path: Path,
+) -> None:
+    """
+    Сохраняет диагностику ошибок в отдельный JSON.
+
+    Содержит:
+    - неизвестные названия критериев;
+    - отсутствующие ожидаемые критерии.
+    """
+
+    affected_dialogues = {
+        (error["node"], error["filename"])
+        for error in criterion_name_errors
+    }
+
+    affected_dialogues.update(
+        (error["node"], error["filename"])
+        for error in missing_criteria
+    )
+
+    errors = {
+        "summary": {
+            "unmatched_criterion_names_count": len(
+                criterion_name_errors
+            ),
+            "missing_criteria_count": len(missing_criteria),
+            "affected_dialogues_count": len(affected_dialogues),
+        },
+        "unmatched_criterion_names": criterion_name_errors,
+        "missing_criteria": missing_criteria,
+    }
+
+    output_path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    with output_path.open("w", encoding="utf-8") as file:
+        json.dump(
+            errors,
+            file,
+            ensure_ascii=False,
+            indent=2,
+        )
 
 
 # ============================================================
@@ -487,6 +628,10 @@ def evaluate(
 
     criteria:
         Индивидуальные метрики каждого критерия.
+
+    Отсутствующие предсказания:
+        Исключаются из micro и macro,
+        но приводят к Exact Match = 0.
     """
 
     prediction_files = set(predictions)
@@ -667,18 +812,6 @@ def save_node_metrics(
 ) -> dict:
     """
     Рассчитывает и сохраняет отдельные метрики одной ноды.
-
-    Например:
-    metrics/node_03/metrics_node_03.json
-
-    Содержит:
-    - метрики критериев;
-    - TP / FP / FN / TN;
-    - ошибочные примеры;
-    - полные диалоги;
-    - ошибки обработки;
-    - отсутствующие предсказания;
-    - Macro Average Accuracy.
     """
 
     config = NODE_CONFIG[node_name]
@@ -850,9 +983,12 @@ def main():
 
     print("\nЗагрузка результатов нод...")
 
-    predictions, active_nodes, processing_errors = (
-        prepare_all_predictions()
-    )
+    (
+        predictions,
+        active_nodes,
+        processing_errors,
+        criterion_name_errors,
+    ) = prepare_all_predictions()
 
     # --------------------------------------------------------
     # Determine active criteria
@@ -891,6 +1027,38 @@ def main():
 
     dialogs_by_filename = prepare_dialogs(
         dialogs_data
+    )
+
+    # --------------------------------------------------------
+    # Build error diagnostics
+    # --------------------------------------------------------
+
+    print("\nПодготовка диагностики ошибок...")
+
+    missing_criteria = build_missing_criteria(
+        predictions=predictions,
+        golden=golden,
+        active_nodes=active_nodes,
+    )
+
+    save_errors(
+        criterion_name_errors=criterion_name_errors,
+        missing_criteria=missing_criteria,
+        output_path=ERROR_PATH,
+    )
+
+    print(
+        f"[SAVED] Диагностика ошибок: {ERROR_PATH}"
+    )
+
+    print(
+        f"Неизвестных названий критериев: "
+        f"{len(criterion_name_errors)}"
+    )
+
+    print(
+        f"Отсутствующих критериев: "
+        f"{len(missing_criteria)}"
     )
 
     # --------------------------------------------------------
